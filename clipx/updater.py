@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -22,8 +22,9 @@ from .config import APP_DIR
 from .media import CREATE_NO_WINDOW, Cancelled
 from . import project
 
-DEFAULT_REPO = os.environ.get("CLIPX_GITHUB_REPO", "zhapers/Cliepp-Python")
+DEFAULT_REPO = os.environ.get("CLIPX_GITHUB_REPO", "zhapers/Cliepp")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_LEGACY_DEFAULT_REPOS = {"zhapers/Cliepp-Python"}
 PREFS_FILE = "updater.json"
 STAGED_FILE = "staged.json"
 _LOCK = threading.Lock()
@@ -84,6 +85,8 @@ def _raw_prefs() -> dict:
     base["auto_update"] = bool(base.get("auto_update"))
     base["check_on_startup"] = bool(base.get("check_on_startup", True))
     base["token"] = str(base.get("token") or "").strip()
+    if base["repo"] in _LEGACY_DEFAULT_REPOS and not base["token"]:
+        base["repo"] = DEFAULT_REPO
     return base
 
 
@@ -344,7 +347,7 @@ def download_update(on_event=None, cancel=None) -> dict:
     return {"updated": True, "version": version, "staged": True}
 
 
-def apply_staged_update() -> dict:
+def apply_staged_update(*, relaunch: bool = True) -> dict:
     staged = _read_staged()
     if not staged:
         raise ValueError("Tidak ada pembaruan siap pasang.")
@@ -362,27 +365,33 @@ def apply_staged_update() -> dict:
     target_dir = Path(sys.executable).resolve().parent
     pid = os.getpid()
     stage_dir = Path(staged["stage_dir"])
-    fd, script_path = tempfile.mkstemp(prefix="cliepp_update_", suffix=".cmd")
-    os.close(fd)
-    cmd_path = Path(script_path)
-    # Wait cleanly until Cliepp.exe releases file locks, mirror updated files while preserving data/ & portable.txt, then relaunch.
-    script = (
-        "@echo off\r\n"
-        "setlocal\r\n"
-        f":wait\r\n"
-        f"tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n"
-        "if not errorlevel 1 (\r\n"
-        "  timeout /t 1 /nobreak >nul\r\n"
-        "  goto wait\r\n"
-        ")\r\n"
-        f"robocopy \"{source_dir}\" \"{target_dir}\" /E /XD data updates /XF portable.txt .env /R:4 /W:1 >nul\r\n"
-        f"del /q \"{ _staged_path() }\" >nul 2>&1\r\n"
-        f"rmdir /s /q \"{stage_dir}\" >nul 2>&1\r\n"
-        f"start \"\" \"{target_dir / 'Cliepp.exe'}\"\r\n"
-        "del \"%~f0\" >nul 2>&1\r\n"
+    staged_file = _staged_path()
+
+    def _ps_quote(p: Path | str) -> str:
+        return "'" + str(p).replace("'", "''") + "'"
+
+    relaunch_cmd = f"Start-Process -FilePath {_ps_quote(target_dir / 'Cliepp.exe')}\n" if relaunch else ""
+    # Wait via Win32 process handle until Cliepp.exe exits, mirror updated files while preserving data/ & portable.txt, then relaunch.
+    ps_script = (
+        f"$pidToWait = {pid}\n"
+        "$p = Get-Process -Id $pidToWait -ErrorAction SilentlyContinue\n"
+        "if ($p) { try { $null = $p.WaitForExit(30000) } catch {} }\n"
+        "Start-Sleep -Milliseconds 300\n"
+        f"& robocopy {_ps_quote(source_dir)} {_ps_quote(target_dir)} /E /IS /IT /XD data updates /XF portable.txt .env /R:15 /W:1 | Out-Null\n"
+        "if ($LASTEXITCODE -lt 8) {\n"
+        f"  Remove-Item -LiteralPath {_ps_quote(staged_file)} -Force -ErrorAction SilentlyContinue\n"
+        f"  Remove-Item -LiteralPath {_ps_quote(stage_dir)} -Recurse -Force -ErrorAction SilentlyContinue\n"
+        "}\n"
+        f"{relaunch_cmd}"
     )
-    cmd_path.write_text(script, encoding="utf-8")
-    detached = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-    subprocess.Popen(["cmd.exe", "/c", str(cmd_path)], creationflags=CREATE_NO_WINDOW | detached, close_fds=True)
+    encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+    new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    base_flags = CREATE_NO_WINDOW | new_group
+    cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded]
+    try:
+        subprocess.Popen(cmd, creationflags=base_flags | breakaway, close_fds=True)
+    except OSError:
+        subprocess.Popen(cmd, creationflags=base_flags, close_fds=True)
     threading.Timer(0.35, lambda: os._exit(0)).start()
     return {"restarting": True, "version": staged["version"], "message": f"Memasang v{staged['version']} dan memulai ulang..."}
