@@ -54,13 +54,13 @@ Aplikasi desktop Windows untuk memotong video panjang (file lokal atau tautan Yo
 
 ### 📦 Menjalankan Versi Portable
 
-1. Unduh arsip **`Cliepp-Portable-win64.zip`** dari halaman **Releases**.
+1. Unduh arsip **`Cliepp-Portable-win64.zip`** dari halaman **[Releases (Repo Public)](https://github.com/zhapers/Cliepp/releases)**.
 2. Ekstrak seluruh isi folder ke lokasi mana pun (`Cliepp-Portable\`).
 3. Jalankan **`Cliepp.exe`** (sudah termasuk `ffmpeg`, `ffprobe`, dan model deteksi wajah).
 4. Selama file `portable.txt` ada di sebelah `Cliepp.exe`, seluruh project, hasil render, `.env`, dan cache model otomatis tersimpan di folder `.\data`.
 
 > [!TIP]
-> Karena repositori ini bersifat **private**, untuk memeriksa & mengunduh pembaruan otomatis lewat aplikasi di PC lain, masukkan GitHub Token Anda pada **Pengaturan > Pembaruan > Sumber GitHub & Token (Repo Private)**.
+> Rilis portable & pembaruan otomatis aplikasi ditarik langsung dari repositori publik **[zhapers/Cliepp](https://github.com/zhapers/Cliepp)** tanpa memerlukan GitHub Token (mode Auto-update dapat diaktifkan/nonaktifkan kapan saja di **Pengaturan > Pembaruan**).
 
 ### 🛠️ Menjalankan dari Source & Build
 
@@ -109,7 +109,7 @@ Windows desktop application that turns long videos (local files or YouTube URLs)
 
 ### 📦 Running Portable / Source / Build
 
-- **Portable Release**: Extract `Cliepp-Portable-win64.zip` anywhere and launch `Cliepp.exe` (includes bundled FFmpeg, FFprobe, and face detection model; keeps projects, `.env`, and model caches in `.\data`).
+- **Portable Release**: Extract `Cliepp-Portable-win64.zip` from **[Releases (Public Repo)](https://github.com/zhapers/Cliepp/releases)** anywhere and launch `Cliepp.exe` (includes bundled FFmpeg, FFprobe, and face detection model; keeps projects, `.env`, and model caches in `.\data`; auto-updates directly from `zhapers/Cliepp` without requiring a GitHub token).
 - **From Source** (requires Windows 10/11 WebView2, Python 3.11+, and FFmpeg with `libass`):
 
 ```powershell
