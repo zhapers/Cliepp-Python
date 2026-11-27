@@ -7,7 +7,6 @@ import importlib.util
 import subprocess
 import sys
 import time
-import webbrowser
 from pathlib import Path
 from typing import Callable
 
@@ -96,20 +95,6 @@ def command_run(args: argparse.Namespace) -> int:
     return 0
 
 
-def command_serve(args: argparse.Namespace) -> int:
-    try:
-        import uvicorn
-    except ImportError as error:
-        raise SystemExit("install the web deps: pip install -r requirements.txt") from error
-
-    url = f"http://{args.host}:{args.port}"
-    print(f"clipx web UI on {url}", flush=True)
-    if not args.no_browser:
-        webbrowser.open(url)
-    uvicorn.run("clipx.web:app", host=args.host, port=args.port, log_level="warning")
-    return 0
-
-
 def command_app(args: argparse.Namespace) -> int:
     from .desktop import main
     return main()
@@ -192,12 +177,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="skip the LLM, e.g. --segment 1:20-2:05 (repeatable)",
     )
     run_parser.set_defaults(func=command_run)
-
-    serve_parser = sub.add_parser("serve", help="local web UI")
-    serve_parser.add_argument("--host", default="127.0.0.1")
-    serve_parser.add_argument("--port", type=int, default=8000)
-    serve_parser.add_argument("--no-browser", action="store_true")
-    serve_parser.set_defaults(func=command_serve)
 
     doctor_parser = sub.add_parser("doctor", help="check ffmpeg, deps and config")
     doctor_parser.set_defaults(func=command_doctor)
