@@ -952,7 +952,66 @@
         <p class="msg" data-el="gpumsg" role="status" aria-live="polite"></p>
       </section>
       </div>
-      <section class="stack models" data-settings-panel="transcript" hidden><h2 class="panel-t">Transkrip</h2><p class="hint">Impor .srt lewat Opsi Tambahan di Beranda atau Alat project di studio. Panel Transkrip menyediakan edit kata, Lengkapi caption, dan perbaikan typo AI tanpa mengubah waktunya.</p><p class="hint">Bahasa transkrip dan terjemahan dipilih per project. Model transkripsi mengikuti konfigurasi Whisper yang sudah tersimpan.</p></section>
+      <section class="stack models" data-settings-panel="transcript" hidden>
+        <div class="panel pad stack models">
+          <div class="gpu-row">
+            <div class="gpu-txt"><h2 class="panel-t">Model Transkrip (Whisper)</h2><span class="hint">Pilih tingkat kualitas model transkripsi multibahasa atau muat repo CTranslate2 kustom dari HuggingFace.</span></div>
+            <span class="badge" data-el="whNow">small</span>
+          </div>
+          <div class="provider-cards" role="group" aria-label="Kualitas model Whisper" data-el="whCards">
+            <button type="button" class="provider-card" data-whisper-tier="low" aria-pressed="false">
+              <div class="wh-card-top"><b>Low Quality</b><span class="badge" data-wh-badge="low">~486 MB</span></div>
+              <span class="mono wh-repo">Systran/faster-whisper-small</span>
+              <span class="hint">Paling ringan &amp; cepat untuk spesifikasi standar (multibahasa).</span>
+            </button>
+            <button type="button" class="provider-card" data-whisper-tier="medium" aria-pressed="false">
+              <div class="wh-card-top"><b>Medium Quality</b><span class="badge" data-wh-badge="medium">~818 MB</span></div>
+              <span class="mono wh-repo">Zoont/faster-whisper-large-v3-turbo-int8-ct2</span>
+              <span class="hint">Turbo INT8 multibahasa terbaru: cepat, hemat RAM, dan akurat untuk ID/EN.</span>
+            </button>
+            <button type="button" class="provider-card" data-whisper-tier="best" aria-pressed="false">
+              <div class="wh-card-top"><b>Best Quality</b><span class="badge" data-wh-badge="best">~1.62 GB</span></div>
+              <span class="mono wh-repo">deepdml/faster-whisper-large-v3-turbo-ct2</span>
+              <span class="hint">Akurasi maksimal multibahasa (konversi CTranslate2 openai/whisper-large-v3-turbo).</span>
+            </button>
+            <button type="button" class="provider-card" data-whisper-tier="custom" aria-pressed="false">
+              <div class="wh-card-top"><b>Custom HuggingFace</b><span class="badge" data-wh-badge="custom">Kustom</span></div>
+              <span class="mono wh-repo">URL / owner/repo</span>
+              <span class="hint">Masukkan link HuggingFace langsung untuk mengunduh model CTranslate2 pilihanmu.</span>
+            </button>
+          </div>
+          <div class="stack" data-el="whCustomBox" hidden>
+            <div class="field">
+              <label for="wh-custom-url">Link atau Repo ID HuggingFace</label>
+              <div class="keyrow">
+                <input class="input mono" id="wh-custom-url" data-el="whCustomInput" spellcheck="false" placeholder="https://huggingface.co/owner/repo atau owner/repo">
+                <button class="btn" type="button" data-el="whInspect">Periksa</button>
+              </div>
+              <span class="hint">Harus memakai format CTranslate2 (<code>model.bin</code>) untuk faster-whisper.</span>
+            </div>
+            <div class="panel pad stack" data-el="whInspectBox" hidden>
+              <div class="gpu-row">
+                <div class="gpu-txt"><b class="mono" data-el="whInspectRepo"></b><span class="hint" data-el="whInspectMeta"></span></div>
+                <span class="badge" data-el="whInspectBadge"></span>
+              </div>
+              <p class="msg" data-el="whInspectMsg" role="status" aria-live="polite"></p>
+              <div class="bar" data-el="whSuggestWrap" hidden>
+                <button class="btn small" type="button" data-el="whSuggestBtn">Pakai versi CTranslate2</button>
+              </div>
+            </div>
+          </div>
+          <div class="bar">
+            <button class="btn primary" type="button" data-el="whActivate" hidden>Aktifkan Model</button>
+            <button class="btn primary" type="button" data-el="whDownload">Unduh &amp; Aktifkan</button>
+            <button class="btn ghost danger" type="button" data-el="whDelete" hidden>Hapus Cache</button>
+          </div>
+          <p class="msg" data-el="whMsg" role="status" aria-live="polite"></p>
+        </div>
+        <div class="stack">
+          <p class="hint">Impor .srt lewat Opsi Tambahan di Beranda atau Alat project di studio. Panel Transkrip menyediakan edit kata, Lengkapi caption, dan perbaikan typo AI tanpa mengubah waktunya.</p>
+          <p class="hint">Bahasa transkrip dan terjemahan dipilih per project. Model yang diaktifkan otomatis digunakan pada analisis video atau transkripsi ulang berikutnya.</p>
+        </div>
+      </section>
       <section class="stack models" data-settings-panel="caption" hidden><h2 class="panel-t">Klip & Caption</h2><p class="hint">Jumlah dan durasi klip ditentukan di Beranda. Layout, caption, dan hook tersedia di inspector studio; cakupan gaya tetap bisa dipilih untuk klip atau seluruh project.</p><a class="btn" href="#/brand">Buka Brand Kit utama</a></section>
       <section class="stack models keyboard" aria-labelledby="keyboard-t" data-keyboard data-settings-panel="display" hidden>
         <div class="field" style="max-width:240px"><label for="ui-lang">Bahasa aplikasi</label><select class="input" id="ui-lang" data-el="uilang"><option value="en">English</option><option value="id">Indonesia</option></select></div>
