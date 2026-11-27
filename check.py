@@ -4002,7 +4002,8 @@ def test_whisper_models():
         try:
             def fake_load_settings():
                 env_vals = dict(line.split("=", 1) for line in env_file.read_text(encoding="utf-8").splitlines() if "=" in line)
-                return config.Settings(whisper_model=env_vals.get("WHISPER_MODEL", "small"))
+                return config.Settings(whisper_model=env_vals.get("WHISPER_MODEL", "small"),
+                                       whisper_dir=env_vals.get("WHISPER_DIR", ""))
 
             def fake_save_env(updates):
                 cur = dict(line.split("=", 1) for line in env_file.read_text(encoding="utf-8").splitlines() if "=" in line)
@@ -4028,6 +4029,19 @@ def test_whisper_models():
                 check("whisper download rejects invalid url", dl_bad.status_code == 400)
                 dl_res = client.post("/api/whisper/delete", json={"source": "medium"})
                 check("whisper delete resets active to small", dl_res.status_code == 200 and dl_res.json()["removed"] and dl_res.json()["config"]["whisper_model"] == "small")
+
+                custom_store = root / "D_drive_models"
+                check("whisper dir rejects relative", client.post("/api/whisper/dir", json={"whisper_dir": "relative\\path"}).status_code == 400)
+                set_dir = client.post("/api/whisper/dir", json={"whisper_dir": str(custom_store)})
+                check("whisper dir creates and saves folder", set_dir.status_code == 200 and custom_store.is_dir() and set_dir.json()["config"]["whisper_dir"] == str(custom_store))
+                best_snap = custom_store / "models--deepdml--faster-whisper-large-v3-turbo-ct2" / "snapshots" / "rev2"
+                best_snap.mkdir(parents=True, exist_ok=True)
+                (best_snap / "model.bin").write_bytes(b"ct2" * 500)
+                st_custom = client.get("/api/whisper/models").json()
+                best_row = next(p for p in st_custom["presets"] if p["id"] == "best")
+                check("whisper custom dir cache detected", best_row["installed"] is True and st_custom["effective_cache_dir"] == str(custom_store))
+                clr_dir = client.post("/api/whisper/dir", json={"whisper_dir": ""})
+                check("whisper dir clears back to default", clr_dir.status_code == 200 and clr_dir.json()["config"]["whisper_dir"] == "")
         finally:
             if orig_hub is None:
                 os.environ.pop("HF_HUB_CACHE", None)
