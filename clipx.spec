@@ -6,6 +6,7 @@ from clipx.face import MODEL_PATH
 
 root = Path(SPECPATH)
 datas = [(str(root / "clipx" / "static"), "clipx/static"),
+         (str(root / "clipx" / "hooks.json"), "clipx"),
          (str(root / "build" / "models" / MODEL_PATH.name), "models")]
 binaries = [(str(Path(ffmpeg())), "ffmpeg"), (str(Path(ffprobe())), "ffmpeg")]
 hiddenimports = []
