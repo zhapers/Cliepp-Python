@@ -364,6 +364,7 @@ class Settings:
     whisper_model: str = "small"
     whisper_device: str = "cpu"
     whisper_compute: str = "int8"
+    whisper_dir: str = ""
     reframe: str = "blur"
     title_language: str = ""
     fallback_models: list[str] = field(default_factory=list)
@@ -372,6 +373,7 @@ class Settings:
 
     def clamp(self) -> None:
         self.whisper_model = (self.whisper_model or "").strip() or "small"
+        self.whisper_dir = (self.whisper_dir or "").strip()
         self.fallback_models = list(dict.fromkeys(model.strip() for model in self.fallback_models
             if isinstance(model, str) and model.strip() and model.strip() != self.model))[:10]
         if self.fallback_mode not in {"manual", "auto"}:
@@ -410,6 +412,7 @@ def load_settings(
         whisper_model=os.environ.get("WHISPER_MODEL", "small"),
         whisper_device=os.environ.get("WHISPER_DEVICE", "cpu"),
         whisper_compute=os.environ.get("WHISPER_COMPUTE", "int8"),
+        whisper_dir=os.environ.get("WHISPER_DIR", ""),
         reframe=os.environ.get("REFRAME", "blur"),
         title_language=os.environ.get("TITLE_LANGUAGE", ""),
         fallback_models=os.environ.get("LLM_FALLBACK_MODELS", "").split(","),
