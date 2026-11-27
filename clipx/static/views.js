@@ -2215,4 +2215,182 @@ VIEWS.models = async (root, ctx) => {
       if (ctx.alive) { els.updApply.disabled = false; say(els.updStatus, false, error.message); }
     }
   });
+
+  // Whisper model manager (Low / Medium / Best / Custom HuggingFace)
+  let whState = null, whTier = "low", whInspected = null, whSuggestRepo = "", whJob = "";
+  const whSelectedSource = () => {
+    if (whTier === "custom") return els.whCustomInput.value.trim();
+    const preset = (whState?.presets || []).find((p) => p.id === whTier);
+    return preset ? preset.model : whTier;
+  };
+  const drawWhisperInspect = (info) => {
+    whInspected = info;
+    if (!info) { els.whInspectBox.hidden = true; return; }
+    els.whInspectBox.hidden = false;
+    els.whInspectRepo.textContent = info.repo_id || info.source || "";
+    const meta = [];
+    if (info.size_mb) meta.push("~" + (info.size_mb >= 1000 ? (info.size_mb / 1000).toFixed(2) + " GB" : Math.round(info.size_mb) + " MB"));
+    if (info.last_modified) meta.push("Update " + info.last_modified);
+    els.whInspectMeta.textContent = meta.join(" · ");
+    els.whInspectBadge.textContent = info.installed ? "Tersimpan" : info.compatible ? "Kompatibel CT2" : "Tidak kompatibel";
+    els.whInspectBadge.className = "badge " + (info.installed || info.compatible ? "ok" : "bad");
+    whSuggestRepo = info.suggested_repo || "";
+    els.whSuggestWrap.hidden = !whSuggestRepo;
+    if (whSuggestRepo) els.whSuggestBtn.textContent = "Pakai versi CTranslate2 (" + whSuggestRepo + ")";
+    say(els.whInspectMsg, !info.error && info.compatible, info.error || (info.compatible ? "Repositori valid dan siap diunduh." : ""));
+  };
+  const drawWhisper = () => {
+    if (!whState) return;
+    const presets = whState.presets || [];
+    const activeTier = whState.active_tier || "low";
+    const curLabel = presets.find((p) => p.id === activeTier)?.title || "Custom";
+    els.whNow.textContent = "Aktif: " + curLabel + " (" + (whState.current || "small") + ")";
+    els.whCards.querySelectorAll("[data-whisper-tier]").forEach((btn) => {
+      const id = btn.dataset.whisperTier;
+      btn.setAttribute("aria-pressed", String(id === whTier));
+      const badge = btn.querySelector("[data-wh-badge]");
+      if (!badge) return;
+      if (id === "custom") {
+        const ci = whState.custom_info || {};
+        badge.textContent = ci.installed ? "Tersimpan" : "Kustom";
+        badge.className = "badge " + (ci.installed ? "ok" : "");
+      } else {
+        const p = presets.find((x) => x.id === id);
+        if (p) {
+          const sz = p.size_mb >= 1000 ? (p.size_mb / 1000).toFixed(2) + " GB" : p.size_mb + " MB";
+          badge.textContent = (p.installed ? "Tersimpan · " : "~") + sz;
+          badge.className = "badge " + (p.installed ? "ok" : "");
+        }
+      }
+    });
+    els.whCustomBox.hidden = whTier !== "custom";
+    const preset = presets.find((p) => p.id === whTier);
+    const customSame = whTier === "custom" && whState.custom_source && els.whCustomInput.value.trim() === whState.custom_source;
+    const isInstalled = whTier === "custom"
+      ? Boolean((whInspected && whInspected.installed) || (customSame && whState.custom_info?.installed))
+      : Boolean(preset?.installed);
+    const busy = Boolean(whJob);
+    els.whActivate.hidden = !isInstalled;
+    els.whActivate.disabled = busy;
+    els.whDownload.hidden = isInstalled;
+    els.whDownload.disabled = busy;
+    els.whDelete.hidden = !isInstalled;
+    els.whDelete.disabled = busy;
+  };
+  const loadWhisper = async (syncTier = false) => {
+    try {
+      const data = await ctx.api("/api/whisper/models");
+      if (!ctx.alive) return;
+      whState = data;
+      if (syncTier) {
+        whTier = data.active_tier || "low";
+        if (data.custom_source) els.whCustomInput.value = data.custom_source;
+      }
+      drawWhisper();
+    } catch {}
+  };
+  loadWhisper(true);
+  ctx.on(els.whCards, "click", (event) => {
+    const btn = event.target.closest("[data-whisper-tier]");
+    if (!btn || whJob) return;
+    whTier = btn.dataset.whisperTier;
+    say(els.whMsg, null, "");
+    if (whTier !== "custom") drawWhisperInspect(null);
+    drawWhisper();
+  });
+  ctx.on(els.whCustomInput, "input", () => { drawWhisperInspect(null); drawWhisper(); });
+  ctx.on(els.whSuggestBtn, "click", async () => {
+    if (!whSuggestRepo) return;
+    els.whCustomInput.value = whSuggestRepo;
+    els.whInspect.click();
+  });
+  ctx.on(els.whInspect, "click", async () => {
+    const src = els.whCustomInput.value.trim();
+    if (!src) { say(els.whMsg, false, "Masukkan URL HuggingFace atau owner/repo terlebih dahulu."); return; }
+    els.whInspect.disabled = true;
+    say(els.whMsg, null, "Memeriksa repositori HuggingFace...");
+    try {
+      const info = await ctx.api("/api/whisper/inspect", { method: "POST", json: { source: src } });
+      if (!ctx.alive) return;
+      drawWhisperInspect(info);
+      drawWhisper();
+      say(els.whMsg, null, "");
+    } catch (error) {
+      if (ctx.alive) say(els.whMsg, false, error.message);
+    } finally {
+      if (ctx.alive) els.whInspect.disabled = false;
+    }
+  });
+  ctx.on(els.whActivate, "click", async () => {
+    const src = whSelectedSource();
+    if (!src) { say(els.whMsg, false, "Pilih atau masukkan model Whisper terlebih dahulu."); return; }
+    els.whActivate.disabled = true;
+    say(els.whMsg, null, "Menyimpan pilihan model...");
+    try {
+      const res = await ctx.api("/api/whisper/select", { method: "POST", json: { source: src } });
+      if (!ctx.alive) return;
+      if (res.config) setConfig(res.config);
+      whState = res.whisper;
+      whTier = whState.active_tier || whTier;
+      drawWhisper();
+      say(els.whMsg, true, "Model aktif diubah ke " + whState.current + ".");
+    } catch (error) {
+      if (ctx.alive) say(els.whMsg, false, error.message);
+    } finally {
+      if (ctx.alive) drawWhisper();
+    }
+  });
+  ctx.on(els.whDownload, "click", async () => {
+    const src = whSelectedSource();
+    if (!src) { say(els.whMsg, false, "Masukkan URL HuggingFace atau owner/repo terlebih dahulu."); return; }
+    if (whJob) return;
+    say(els.whMsg, null, "Memulai unduhan model Whisper... Progres tampil di tombol Jobs.");
+    try {
+      const job = await Jobs.run("/api/whisper/download", { source: src, activate: true });
+      if (ctx.alive) { whJob = job.id; drawWhisper(); }
+    } catch (error) {
+      if (ctx.alive) say(els.whMsg, false, error.message);
+    }
+  });
+  ctx.defer(Jobs.on(async (job) => {
+    if (job.id !== whJob) return;
+    if (job.status === "running" && job.message) say(els.whMsg, null, job.message);
+    if (!["done", "error", "cancelled"].includes(job.status)) return;
+    whJob = "";
+    if (job.status !== "done") {
+      drawWhisper();
+      say(els.whMsg, false, job.error || "Unduhan model dibatalkan.");
+      return;
+    }
+    try {
+      const [cfg, wh] = await Promise.all([ctx.api("/api/config"), ctx.api("/api/whisper/models")]);
+      if (!ctx.alive) return;
+      setConfig(cfg);
+      whState = wh;
+      whTier = wh.active_tier || whTier;
+      if (wh.custom_source) els.whCustomInput.value = wh.custom_source;
+      drawWhisper();
+      say(els.whMsg, true, "Model " + (job.result?.repo_id || wh.current) + " siap dan sudah diaktifkan.");
+    } catch (error) {
+      if (ctx.alive) { drawWhisper(); say(els.whMsg, false, error.message); }
+    }
+  }));
+  ctx.on(els.whDelete, "click", async () => {
+    const src = whSelectedSource();
+    if (!src) return;
+    const ok = await ask({ title: "Hapus Cache Model Whisper?", text: "File cache " + src + " akan dihapus dari disk. Model bisa diunduh ulang kapan saja.", ok: "Hapus", danger: true });
+    if (!ok || !ctx.alive) return;
+    try {
+      const res = await ctx.api("/api/whisper/delete", { method: "POST", json: { source: src } });
+      if (!ctx.alive) return;
+      if (res.config) setConfig(res.config);
+      whState = res.whisper;
+      whTier = whState.active_tier || "low";
+      drawWhisperInspect(null);
+      drawWhisper();
+      say(els.whMsg, true, res.removed ? "Cache model dihapus." : "Cache model sudah kosong.");
+    } catch (error) {
+      if (ctx.alive) say(els.whMsg, false, error.message);
+    }
+  });
 };
