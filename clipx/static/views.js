@@ -2170,7 +2170,12 @@ VIEWS.models = async (root, ctx) => {
       if (ctx.alive) drawUpdater(next);
     } catch (error) { if (ctx.alive) say(els.updStatus, false, error.message); }
   };
-  ctx.on(els.updAuto, "change", () => saveUpdaterPref({ auto_update: els.updAuto.checked }));
+  ctx.on(els.updAuto, "change", async () => {
+    await saveUpdaterPref({ auto_update: els.updAuto.checked });
+    if (ctx.alive && els.updAuto.checked && updInfo?.available && !updInfo?.staged && !updJob) {
+      els.updInstall.click();
+    }
+  });
   ctx.on(els.updStartup, "change", () => saveUpdaterPref({ check_on_startup: els.updStartup.checked }));
   ctx.on(els.updSave, "click", async () => {
     const patch = { repo: els.updRepo.value.trim() };
