@@ -954,9 +954,20 @@
       </div>
       <section class="stack models" data-settings-panel="transcript" hidden>
         <div class="panel pad stack models">
-          <div class="gpu-row">
+          <div class="gpu-row wh-head">
             <div class="gpu-txt"><h2 class="panel-t">Model Transkrip (Whisper)</h2><span class="hint">Pilih tingkat kualitas model transkripsi multibahasa atau muat repo CTranslate2 kustom dari HuggingFace.</span></div>
-            <span class="badge" data-el="whNow">small</span>
+            <span class="badge wh-now" data-el="whNow">Aktif: Low Quality</span>
+          </div>
+          <div class="field">
+            <label for="whdir">Folder simpan model <span class="opt">(kosong = folder cache bawaan)</span></label>
+            <div class="out-row">
+              <input class="input mono" id="whdir" data-el="whDir" spellcheck="false" placeholder="Contoh: D:\AI-Models\Whisper">
+              <button class="btn" type="button" data-el="whDirBrowse">Pilih folder</button>
+              <button class="btn ghost" type="button" data-el="whDirClear">Default</button>
+              <button class="btn primary" type="button" data-el="whDirSave">Simpan</button>
+            </div>
+            <span class="hint mono wh-eff" data-el="whDirEff"></span>
+            <p class="msg" data-el="whDirMsg" role="status" aria-live="polite"></p>
           </div>
           <div class="provider-cards" role="group" aria-label="Kualitas model Whisper" data-el="whCards">
             <button type="button" class="provider-card" data-whisper-tier="low" aria-pressed="false">
