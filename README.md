@@ -1,59 +1,116 @@
-# Cliepp
+<div align="center">
+  <img src="clipx/static/cliepp.png" alt="Cliepp logo" width="76" height="76">
+  <h1>Cliepp</h1>
+  <p>
+    <strong>Video Panjang Jadi Klip Pendek Siap Upload — Lokal di Windows</strong><br>
+    <sub>Turn long-form videos into social-ready vertical &amp; multi-format clips with animated captions, multi-speaker lanes, and CapCut-style timeline editing.</sub>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-181A1F?style=for-the-badge&logo=windows&logoColor=F5C451" alt="Windows 10/11">
+    <img src="https://img.shields.io/badge/Python-3.11%2B-181A1F?style=for-the-badge&logo=python&logoColor=F5C451" alt="Python 3.11+">
+    <img src="https://img.shields.io/badge/Formats-9%3A16%20%C2%B7%201%3A1%20%C2%B7%2016%3A9-181A1F?style=for-the-badge" alt="9:16, 1:1, 16:9">
+    <img src="https://img.shields.io/badge/Build-Portable%20Ready-F5C451?style=for-the-badge&labelColor=181A1F" alt="Portable Ready">
+  </p>
+  <p>
+    <a href="#-bahasa-indonesia">Bahasa Indonesia</a> &nbsp;·&nbsp;
+    <a href="#-english">English</a> &nbsp;·&nbsp;
+    <a href="#-alur-kerja--pipeline">Pipeline</a> &nbsp;·&nbsp;
+    <a href="#-cli--konfigurasi-llm">CLI &amp; LLM</a>
+  </p>
+</div>
 
-Windows desktop app that turns a long video (local file or YouTube link) into short clips
-with burned word-by-word captions, in 9:16, 1:1 or 16:9.
+---
 
-This is an independent implementation, not a fork. The feature set was inspired by
-[yt-short-clipper](https://github.com/jipraks/yt-short-clipper) (MIT); the code here is
-new and much smaller.
+## 🔄 Alur Kerja / Pipeline
 
+```text
+Video Lokal / Link YouTube
+   └─▶ faster-whisper (transkrip + word timestamps)
+         └─▶ AI Highlight Picker (1–30 klip · viral score · hook · deskripsi siap upload)
+               └─▶ Cliepp Studio (Dual Preview EDIT/OUTPUT · Multi-Track Timeline · Multi-Speaker 2–6)
+                     └─▶ FFmpeg + libass (9:16 / 1:1 / 16:9 · H.264 / H.265 / VP9 / ProRes)
 ```
-video -> faster-whisper transcript -> LLM highlights + viral score -> pick / edit
-      -> reframe (blur | center | face | manual keyframes) -> ASS captions -> MP4
+
+> [!NOTE]
+> **Privasi Lokal / Local-First:** Video sumber dan project tetap tersimpan di komputer Anda. Tanpa layanan upload cloud atau telemetri — panggilan jaringan hanya terjadi ke endpoint LLM pilihan Anda, YouTube (saat impor tautan), cek rilis pembaruan GitHub, dan unduhan model Whisper/MediaPipe saat pertama dipakai.
+
+---
+
+<a name="-bahasa-indonesia"></a>
+## 🇮🇩 Bahasa Indonesia
+
+Aplikasi desktop Windows untuk memotong video panjang (file lokal atau tautan YouTube) menjadi klip pendek siap publikasi lengkap dengan takarir (*captions*) kata-per-kata beranimasi, deteksi multi-pembicara, dan editor timeline bergaya CapCut.
+
+### ✨ Fitur Utama
+
+| Kategori | Kemampuan |
+|---|---|
+| **AI Highlights & Sosial Media** | Pilih **1–30 klip** sekaligus berdasarkan prompt (*Moments to find*) atau otomatis, lengkap dengan skor viral `0–100`, kalimat hook, serta deskripsi + tagar siap upload. |
+| **Transkrip & Multi-Pembicara** | Transkripsi lokal `faster-whisper`, deteksi **2–6 suara pembicara** (*speaker lanes* terpisah), terjemahan multi-bahasa AI, periksa ejaan AI, serta edit kata langsung di timeline (`double-click`) atau Popup Kata (**Spasi = kata baru otomatis**). |
+| **Dual Preview & Tata Letak** | Pratinjau ganda ala OBS (**EDIT** + **OUTPUT** hasil export), default **Split 35% / 65%** yang bisa digeser & disimpan sebagai preset, *face tracking* MediaPipe, PiP, Blur, Center, dan *Safe Area Guides* TikTok/Reels/Shorts. |
+| **Timeline & Audio/SFX** | Track Video, Audio & SFX dengan waveform, *fade in/out*, keyframe volume, transisi halus antar segmen (`Fade`, `Fade White`, `Fade Black`, `Slide`), overlay teks/gambar/video/cutout (*background removal*), serta tombol cepat `+ Tambah klip custom`. |
+| **Animasi Takarir & Brand Kit** | Preset gaya + animasi (`Pop`, `Bounce`, `Highlight`, `Fade`, `Rise`, `Zoom`, `Typewriter`), pemakaian font sistem Windows apa saja, logo watermark, intro/outro otomatis, dan penyesuaian Hook. |
+| **Portable & In-App Updater** | Mode portable (`portable.txt` → semua data di `.\data`), notifikasi pembaruan dari GitHub Release di bar atas, dan sakelar **Auto-update** (on/off) di **Pengaturan > Pembaruan**. |
+
+### 📦 Menjalankan Versi Portable
+
+1. Unduh arsip **`Cliepp-Portable-win64.zip`** dari halaman **Releases**.
+2. Ekstrak seluruh isi folder ke lokasi mana pun (`Cliepp-Portable\`).
+3. Jalankan **`Cliepp.exe`** (sudah termasuk `ffmpeg`, `ffprobe`, dan model deteksi wajah).
+4. Selama file `portable.txt` ada di sebelah `Cliepp.exe`, seluruh project, hasil render, `.env`, dan cache model otomatis tersimpan di folder `.\data`.
+
+> [!TIP]
+> Karena repositori ini bersifat **private**, untuk memeriksa & mengunduh pembaruan otomatis lewat aplikasi di PC lain, masukkan GitHub Token Anda pada **Pengaturan > Pembaruan > Sumber GitHub & Token (Repo Private)**.
+
+### 🛠️ Menjalankan dari Source & Build
+
+Prasyarat: **Windows 10/11** (WebView2 runtime), **Python 3.11+**, dan **FFmpeg** dengan dukungan `libass` (`winget install Gyan.FFmpeg`).
+
+```powershell
+# 1. Buat environment & pasang dependensi
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+# 2. Jalankan aplikasi desktop (dev mode)
+python -m clipx app
 ```
 
-No telemetry, no upload service. Network calls: your LLM endpoint, YouTube when you
-import a link, and the one-time Whisper / background-removal model downloads.
+Membangun versi executable & paket portable:
 
-## Features
+```powershell
+.\build.ps1            # Output di dist\Cliepp\Cliepp.exe
+.\build-portable.ps1   # Output di Cliepp-Portable\ dan Cliepp-Portable-win64.zip
+```
 
-- Import a local file (drag-drop or file dialog) or a YouTube URL (yt-dlp, optional `cookies.txt`).
-- AI picks highlights and gives each a 0-100 viral score; gallery sorted by score.
-- Edit titles, add clips by hand, duplicate clips, Keep/Discard per clip, batch render kept clips.
-- Formats 9:16, 1:1, 16:9 in one run.
-- Caption editor: font, colours, size, outline, animation (pop, fade, rise, zoom, type),
-  per-word colour/bold/size, drag/resize captions on the preview, edit word text and timing.
-- Crop: blur, center, auto face track, manual keyframes, or split (cam on top, gameplay
-  below, two source boxes), or free (any box, blurred fill); zoom and vertical position.
-- Frame templates (crop mode Layout): stack 3, grid 4, B-roll, PiP, cam bubble, card, letterbox,
-  cards with gap, Ken Burns, duo faces (auto-placed). Background, gap, corners, border, slow zoom;
-  save your own as presets. Panes move/resize on the preview; PiP/bubble can follow a marked face.
-- Remove background: auto (MediaPipe fast or U2NetP quality, one-time download on click),
-  keep/erase brush, chroma key with eyedropper; Result/Matte view; transparent or colour fill.
-- Export dialog: MP4 / WebM / MKV / MOV, codec (H.264, H.265, VP9, ProRes 4444), fps, bitrate,
-  10-bit, destination, size estimate. Transparent output needs VP9 or ProRes 4444.
-- GPU encoding (NVENC / QSV / AMF) when a probe passes; falls back to CPU.
-- Preview fullscreen (F), grid modes (off/thirds/center/fine), number field with drag-scrub on
-  every slider, searchable language picker.
-- Timeline: ruler, zoom, filmstrip + waveform, trim handles, draggable caption and hook blocks.
-- Snap grid while dragging captions, hook, watermark and crop boxes (hold Alt to skip).
-- Any installed system font (Refresh picks up new ones); used in the render too.
-- Import a transcript from `.srt` instead of transcribing.
-- Optional output folder: renders are also copied there (`CLIPX_OUTPUT_DIR`).
-- Hook text over the first seconds (optional, styled), plus an AI post description with
-  hashtags; both editable and regenerable per clip.
-- Branding: watermark (position, size, opacity), optional intro and outro videos. Global in
-  Settings, overridable per project.
-- Safe-area guides for TikTok, YouTube Shorts, Instagram Reels (editor only, not rendered).
-- Translate subtitles to another language through the LLM; timing is kept.
-- History of all projects and renders.
-- AI model settings in the app (provider, base URL, model list, key; key never shown again).
+### 💾 Lokasi Penyimpanan Data
 
-## Run the desktop app
+- **Mode Portable** (`portable.txt` di sebelah `Cliepp.exe`): seluruh project, hasil export, `.env`, dan cache model disimpan di **`.\data`**.
+- **Mode Standar / Source**: disimpan di **`%LOCALAPPDATA%\clipx`** (dapat diubah dengan env `CLIPX_HOME`).
+- File video lokal hanya direferensikan (*tidak disalin*), sehingga menghapus project tidak akan menghapus video asli Anda.
 
-Built exe: `dist\Cliepp\Cliepp.exe` (onedir, ~810 MB, ffmpeg and face model included).
+---
 
-From source:
+<a name="-english"></a>
+## 🇺🇸 English
+
+Windows desktop application that turns long videos (local files or YouTube URLs) into upload-ready short clips in `9:16`, `1:1`, or `16:9` with animated word-by-word captions, multi-speaker lanes, and a CapCut-style multi-track timeline.
+
+### ✨ Highlights
+
+| Area | Capabilities |
+|---|---|
+| **AI Clip Selection** | Generate **1–30 clips** at once via custom prompts (*Moments to find*) or full-video analysis, complete with viral score (`0–100`), opening hook, and upload-ready social captions & hashtags. |
+| **Transcript & Diarization** | Local `faster-whisper` transcription, **2–6 speaker** acoustic separation onto dedicated text lanes, AI translation preserving speakers, AI typo review, timeline `double-click` inline edit, and **Space-to-add-word** in the floating Word Popup. |
+| **OBS-Style Dual Preview & Framing** | Side-by-side **EDIT** + **OUTPUT** canvases, **Split 35% / 65%** default layout, MediaPipe face tracking, blur/center/layout presets, and TikTok/Reels/Shorts safe-area guides. |
+| **Timeline, Audio & VFX** | Smooth cut transitions (`Fade`, `Fade White`, `Fade Black`, `Slide`), Audio & SFX track with waveform & volume keyframes, background removal (`MediaPipe` / `U2NetP` / chroma key), overlays, and inline `+ Add custom clip`. |
+| **Caption Styling & Brand Kit** | Presets + animations (`Pop`, `Bounce`, `Highlight`, `Fade`, `Rise`, `Zoom`, `Typewriter`), full Windows font support, watermark, intro/outro, and styled hooks. |
+| **Portable & Auto-Updater** | Self-contained portable folder (`Cliepp-Portable`) keeping all data in `.\data`, top-bar GitHub Release update notifications, and an **Auto-update** on/off switch in **Settings > Updates**. |
+
+### 📦 Running Portable / Source / Build
+
+- **Portable Release**: Extract `Cliepp-Portable-win64.zip` anywhere and launch `Cliepp.exe` (includes bundled FFmpeg, FFprobe, and face detection model; keeps projects, `.env`, and model caches in `.\data`).
+- **From Source** (requires Windows 10/11 WebView2, Python 3.11+, and FFmpeg with `libass`):
 
 ```powershell
 py -m venv .venv
@@ -62,76 +119,63 @@ pip install -r requirements.txt
 python -m clipx app
 ```
 
-Needs Windows 10/11 with the WebView2 runtime (preinstalled on current Windows).
-From source you also need ffmpeg with libass (`winget install Gyan.FFmpeg`); clipx finds the
-winget install even when it is not on PATH.
-
-## Build the exe
-
 ```powershell
-.\build.ps1      # prints size and time; output in dist\Cliepp
+.\build.ps1            # Build dist\Cliepp\Cliepp.exe
+.\build-portable.ps1   # Build Cliepp-Portable\ + Cliepp-Portable-win64.zip
 ```
 
-## Data
+---
 
-Projects, renders, the face model cache and (for the exe) `.env` live in
-`%LOCALAPPDATA%\clipx`. Set `CLIPX_HOME` to use another folder. A local source file is
-referenced in place, not copied; downloads and browser uploads are stored in the project.
-Deleting a project never deletes a referenced source file.
+<a name="-cli--konfigurasi-llm"></a>
+## ⌨️ CLI & Konfigurasi LLM / LLM Config
 
-## CLI
+### Perintah CLI / CLI Commands
 
 ```powershell
 python -m clipx doctor
 python -m clipx run talk.mp4 -d "focus on the pricing argument" -n 4 --reframe face
 python -m clipx run talk.mp4 --segment 1:20-2:05 --segment 4:10-5:00
-python -m clipx serve          # same UI in a browser, http://127.0.0.1:8000 (dev)
+python -m clipx app
 ```
 
-| Flag | Meaning |
+| Flag | Deskripsi / Description |
 |---|---|
-| `-o, --out` | output folder (default `clips/<video stem>`) |
-| `-n, --clips` | how many highlights to ask for |
-| `--min`, `--max` | clip length in seconds (default 30-90) |
-| `-d, --direction` | free-text steering, or an exact clock range |
+| `-o, --out` | Folder output / Output folder (default `clips/<video stem>`) |
+| `-n, --clips` | Jumlah klip yang diminta / Number of highlights to request |
+| `--min`, `--max` | Durasi klip dalam detik / Clip duration bounds in seconds (default `30–90`) |
+| `-d, --direction` | Arahan prompt bebas atau rentang waktu / Prompt direction or clock range |
 | `--reframe` | `blur` (default), `center`, `face` |
-| `--segment START-END` | skip the LLM entirely, repeatable |
-| `--transcript PATH` | reuse/write a transcript JSON |
-| `--no-captions` | render without subtitles |
+| `--segment START-END` | Potong manual tanpa LLM (bisa diulang) / Skip LLM, repeatable |
+| `--transcript PATH` | Gunakan ulang atau tulis JSON transkrip / Reuse or save transcript JSON |
+| `--no-captions` | Render tanpa takarir / Render without burned subtitles |
 
-## LLM config
+### Penyedia AI / AI Providers
 
-Set it in the app (Settings) or in `.env` (see `.env.example`).
+Atur melalui **Pengaturan** (*Settings*) di aplikasi atau file `.env` (lihat [`.env.example`](.env.example)):
 
-| Provider | Default base URL | Default model |
+| Provider | Default Base URL | Default Model |
 |---|---|---|
 | `openai` | `https://api.openai.com/v1` | `gpt-4o-mini` |
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-flash` |
 | `groq` | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` |
 | `anthropic` | `https://api.anthropic.com/v1` | `claude-opus-5-5` |
-| `custom` | `http://127.0.0.1:11434/v1` | set `LLM_MODEL` |
+| `custom` | `http://127.0.0.1:11434/v1` | Sesuaikan `LLM_MODEL` |
 
-Any OpenAI-compatible endpoint works. A localhost `base_url` needs no key. Only the
-transcript is sent to the model.
+- Endpoint apa pun yang kompatibel dengan OpenAI dapat digunakan (`localhost` tidak memerlukan API key).
+- Mendukung model cadangan (`LLM_FALLBACK_MODELS` dipisahkan koma) dengan `LLM_FALLBACK_MODE=manual|auto` (otomatis pindah model saat rate-limit `429`, `5xx`, atau respons bermasalah).
 
-Fallback models (`LLM_FALLBACK_MODELS`, comma-separated, same provider and key) with
-`LLM_FALLBACK_MODE=manual|auto`. Auto tries the next model on 429, 5xx, missing model
-or a bad answer; never on a key error or a dead endpoint.
-
-## Verify
+### ✅ Verifikasi / Verification
 
 ```powershell
 python check.py
 ```
 
-Model-output validation, caption timing, ASS generation, face-path expression and a real
-ffmpeg render of a generated test video.
+Menjalankan **1.705+ pengujian** (*model output validation, caption timing, ASS rendering, timeline parity, speaker separation, updater API, & real FFmpeg render*).
 
-## Notes
+---
 
-- The server listens on localhost only and refuses other origins. Do not expose it.
-- The first transcription downloads the Whisper model (~500 MB for `small`, ~75 MB for
-  `tiny`). Whisper runs on CPU by default; `WHISPER_DEVICE=cuda` needs cuBLAS/cuDNN 12.
-- Closing the window cancels running jobs and kills child ffmpeg processes.
-- YouTube may require `cookies.txt` exported from your browser.
-- Only process video you own or are licensed to reuse.
+## 📝 Catatan & Lisensi / Notes & Attribution
+
+- Implementasi independen (bukan fork), terinspirasi dari [yt-short-clipper](https://github.com/jipraks/yt-short-clipper) (MIT). Lihat [THIRD-PARTY.md](THIRD-PARTY.md) untuk daftar lisensi komponen pihak ketiga.
+- Whisper berjalan di CPU secara default (~500 MB unduhan pertama untuk model `small`); untuk akselerasi GPU NVIDIA atur `WHISPER_DEVICE=cuda` (butuh cuBLAS/cuDNN 12) atau aktifkan encoding GPU (**NVENC / QSV / AMF**) di **Pengaturan > Render**.
+- Gunakan hanya untuk video yang Anda miliki atau memiliki izin penggunaan.
