@@ -6,11 +6,16 @@ import json
 import gc
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import urllib.error
+import urllib.request
 from typing import Callable
+from urllib.parse import urlsplit
 
 from .media import Cancelled, CREATE_NO_WINDOW, child_process
 from .config import ffmpeg
@@ -22,11 +27,380 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
 
 Progress = Callable[[float, str], None]
 
+WHISPER_PRESETS: dict[str, dict] = {
+    "low": {
+        "id": "low",
+        "title": "Low Quality",
+        "subtitle": "Multibahasa Ringan · small",
+        "model": "small",
+        "repo_id": "Systran/faster-whisper-small",
+        "url": "https://huggingface.co/Systran/faster-whisper-small",
+        "size_mb": 486,
+        "last_modified": "2023-11-23",
+        "multilingual": True,
+        "description": "Cepat & hemat RAM untuk spesifikasi standar (default saat ini).",
+    },
+    "medium": {
+        "id": "medium",
+        "title": "Medium Quality",
+        "subtitle": "Multibahasa Terbaru · Turbo INT8",
+        "model": "Zoont/faster-whisper-large-v3-turbo-int8-ct2",
+        "repo_id": "Zoont/faster-whisper-large-v3-turbo-int8-ct2",
+        "url": "https://huggingface.co/Zoont/faster-whisper-large-v3-turbo-int8-ct2",
+        "size_mb": 818,
+        "last_modified": "2025-01-31",
+        "multilingual": True,
+        "description": "Arsitektur large-v3-turbo INT8: 2x lebih ringan dari versi penuh, akurat untuk ID & multibahasa.",
+    },
+    "best": {
+        "id": "best",
+        "title": "Best Quality",
+        "subtitle": "Multibahasa Maksimal · Large-v3 Turbo",
+        "model": "deepdml/faster-whisper-large-v3-turbo-ct2",
+        "repo_id": "deepdml/faster-whisper-large-v3-turbo-ct2",
+        "url": "https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2",
+        "size_mb": 1622,
+        "last_modified": "2026-02-22",
+        "multilingual": True,
+        "description": "Konversi CTranslate2 terbaru (Feb 2026) dari openai/whisper-large-v3-turbo dengan akurasi maksimal.",
+    },
+}
+
+_BUILTIN_MODELS = {
+    "tiny.en": "Systran/faster-whisper-tiny.en",
+    "tiny": "Systran/faster-whisper-tiny",
+    "base.en": "Systran/faster-whisper-base.en",
+    "base": "Systran/faster-whisper-base",
+    "small.en": "Systran/faster-whisper-small.en",
+    "small": "Systran/faster-whisper-small",
+    "medium.en": "Systran/faster-whisper-medium.en",
+    "medium": "Systran/faster-whisper-medium",
+    "large-v1": "Systran/faster-whisper-large-v1",
+    "large-v2": "Systran/faster-whisper-large-v2",
+    "large-v3": "Systran/faster-whisper-large-v3",
+    "large": "Systran/faster-whisper-large-v3",
+    "distil-large-v2": "Systran/faster-distil-whisper-large-v2",
+    "distil-medium.en": "Systran/faster-distil-whisper-medium.en",
+    "distil-small.en": "Systran/faster-distil-whisper-small.en",
+    "distil-large-v3": "Systran/faster-distil-whisper-large-v3",
+    "distil-large-v3.5": "distil-whisper/distil-large-v3.5-ct2",
+    "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+}
+
+_PYTORCH_TO_CT2 = {
+    "openai/whisper-large-v3-turbo": "deepdml/faster-whisper-large-v3-turbo-ct2",
+    "openai/whisper-large-v3": "Systran/faster-whisper-large-v3",
+    "openai/whisper-large-v2": "Systran/faster-whisper-large-v2",
+    "openai/whisper-medium": "Systran/faster-whisper-medium",
+    "openai/whisper-small": "Systran/faster-whisper-small",
+    "openai/whisper-base": "Systran/faster-whisper-base",
+    "openai/whisper-tiny": "Systran/faster-whisper-tiny",
+    "distil-whisper/distil-large-v3.5": "distil-whisper/distil-large-v3.5-ct2",
+}
+
+_HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+_whisper_dl_lock = threading.Lock()
+
 _HALLUCINATION_RE = re.compile(
     r"^(?:terima kasih(?:\s+telah|\s+sudah)?\s+menonton|jangan lupa subscribe|like comment subscribe|"
     r"thank(?:s| you)(?: for)? watching|subtitles? by|transcribed by|amara\.org|copyright.*)$",
     re.I,
 )
+
+_PYTORCH_TO_CT2_LOWER = {k.lower(): v for k, v in _PYTORCH_TO_CT2.items()}
+_ALLOW_PATTERNS = [
+    "config.json",
+    "preprocessor_config.json",
+    "model.bin",
+    "tokenizer.json",
+    "vocabulary.*",
+]
+
+
+def _hf_hub_cache_dir() -> Path:
+    explicit = os.environ.get("HF_HUB_CACHE")
+    if explicit:
+        return Path(explicit)
+    hf_home = os.environ.get("HF_HOME")
+    if hf_home:
+        return Path(hf_home) / "hub"
+    return Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def _builtin_models() -> dict[str, str]:
+    try:
+        import faster_whisper.utils as fw_utils
+        if isinstance(getattr(fw_utils, "_MODELS", None), dict):
+            return {**_BUILTIN_MODELS, **fw_utils._MODELS}
+    except Exception:
+        pass
+    return dict(_BUILTIN_MODELS)
+
+
+def parse_whisper_source(raw: str) -> str:
+    """Normalize a preset id, shorthand, local folder, or HuggingFace URL to a Whisper model source."""
+    value = (raw or "").strip()
+    if not value or "\n" in value or "\r" in value:
+        raise ValueError("Masukkan ID model atau URL HuggingFace yang valid.")
+    lower = value.lower()
+    if lower in WHISPER_PRESETS:
+        return WHISPER_PRESETS[lower]["model"]
+    if lower.startswith(("http://", "https://", "huggingface.co/", "www.huggingface.co/", "hf.co/")):
+        url = value if "://" in value else f"https://{value}"
+        parts = urlsplit(url)
+        if parts.scheme not in {"http", "https"} or (parts.hostname or "").lower() not in {"huggingface.co", "www.huggingface.co", "hf.co"}:
+            raise ValueError("URL kustom harus berasal dari domain huggingface.co.")
+        segs = [seg for seg in parts.path.split("/") if seg]
+        if len(segs) < 2:
+            raise ValueError("URL HuggingFace harus mengarah ke repositori, contoh: https://huggingface.co/owner/repo")
+        owner, repo = segs[0], segs[1].removesuffix(".git")
+        if owner in {"models", "datasets", "spaces", "docs"}:
+            raise ValueError("URL harus langsung mengarah ke repositori model (owner/repo).")
+        candidate = f"{owner}/{repo}"
+        if ".." in candidate or not _HF_REPO_RE.fullmatch(candidate):
+            raise ValueError("Nama repositori HuggingFace tidak valid.")
+        return candidate
+    if value in _builtin_models():
+        return value
+    if _HF_REPO_RE.fullmatch(value) and ".." not in value:
+        return value
+    local = Path(value)
+    if local.is_dir() and (local / "model.bin").is_file():
+        return str(local)
+    raise ValueError("Model Whisper tidak dikenali. Pilih preset, nama faster-whisper, atau URL HuggingFace (owner/repo).")
+
+
+def whisper_repo_id(source: str) -> str:
+    model_arg = parse_whisper_source(source)
+    return _builtin_models().get(model_arg, model_arg)
+
+
+def _dir_size_mb(path: Path) -> float:
+    total = 0
+    for item in path.rglob("*"):
+        try:
+            if item.is_file():
+                total += item.stat().st_size
+        except OSError:
+            continue
+    return round(total / 1_000_000, 1)
+
+
+def whisper_cache_info(source: str) -> dict:
+    try:
+        model_arg = parse_whisper_source(source)
+    except ValueError:
+        return {"installed": False, "path": "", "disk_mb": 0.0}
+    local = Path(model_arg)
+    if local.is_dir() and (local / "model.bin").is_file():
+        return {"installed": True, "path": str(local), "disk_mb": _dir_size_mb(local)}
+    repo_id = whisper_repo_id(model_arg)
+    if "/" not in repo_id:
+        return {"installed": False, "path": "", "disk_mb": 0.0}
+    snap_path: Path | None = None
+    try:
+        import faster_whisper.utils as fw_utils
+        resolved = Path(fw_utils.download_model(model_arg, local_files_only=True))
+        if (resolved / "model.bin").is_file():
+            snap_path = resolved
+    except Exception:
+        pass
+    if snap_path is None:
+        snapshots = _hf_hub_cache_dir() / f"models--{repo_id.replace('/', '--')}" / "snapshots"
+        if snapshots.is_dir():
+            for cand in sorted(snapshots.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                if (cand / "model.bin").is_file():
+                    snap_path = cand
+                    break
+    if snap_path is not None:
+        return {"installed": True, "path": str(snap_path), "disk_mb": _dir_size_mb(snap_path)}
+    return {"installed": False, "path": "", "disk_mb": 0.0}
+
+
+def _match_ct2_pattern(filename: str) -> bool:
+    return filename in {"config.json", "preprocessor_config.json", "model.bin", "tokenizer.json"} or filename.startswith("vocabulary.")
+
+
+def inspect_hf_whisper_repo(source: str) -> dict:
+    """Validate a HuggingFace repo ID/URL for CTranslate2 faster-whisper compatibility."""
+    model_arg = parse_whisper_source(source)
+    repo_id = whisper_repo_id(model_arg)
+    suggested = _PYTORCH_TO_CT2_LOWER.get(repo_id.lower(), "")
+    cache = whisper_cache_info(model_arg)
+    if Path(model_arg).is_dir():
+        return {
+            "source": model_arg, "repo_id": repo_id, "url": "", "compatible": True,
+            "size_mb": cache["disk_mb"], "last_modified": "", "suggested_repo": "", "error": "",
+            **cache,
+        }
+    api_url = f"https://huggingface.co/api/models/{repo_id}?blobs=true"
+    req = urllib.request.Request(api_url, headers={"User-Agent": "Cliepp/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            meta = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as err:
+        msg = f"Repositori HuggingFace '{repo_id}' tidak ditemukan (HTTP {err.code})." if err.code == 404 else f"Gagal memeriksa HuggingFace (HTTP {err.code})."
+        return {
+            "source": model_arg, "repo_id": repo_id, "url": f"https://huggingface.co/{repo_id}",
+            "compatible": False, "size_mb": 0.0, "last_modified": "", "suggested_repo": suggested, "error": msg,
+            **cache,
+        }
+    except (OSError, ValueError) as err:
+        return {
+            "source": model_arg, "repo_id": repo_id, "url": f"https://huggingface.co/{repo_id}",
+            "compatible": False, "size_mb": 0.0, "last_modified": "", "suggested_repo": suggested,
+            "error": f"Tidak bisa terhubung ke HuggingFace: {str(err)[:160]}",
+            **cache,
+        }
+    siblings = meta.get("siblings") or []
+    files = {s.get("rfilename", "") for s in siblings if isinstance(s, dict)}
+    compatible = "model.bin" in files
+    size_bytes = sum((s.get("size") or 0) for s in siblings if isinstance(s, dict) and _match_ct2_pattern(s.get("rfilename", "")))
+    error = ""
+    if not compatible:
+        if suggested:
+            error = f"Repo '{repo_id}' memakai format PyTorch (bukan CTranslate2 model.bin). Gunakan konversi CTranslate2: {suggested}"
+        else:
+            error = f"Repo '{repo_id}' tidak memiliki file model.bin (format CTranslate2 faster-whisper)."
+    return {
+        "source": model_arg,
+        "repo_id": meta.get("id") or repo_id,
+        "url": f"https://huggingface.co/{meta.get('id') or repo_id}",
+        "compatible": compatible,
+        "size_mb": round(size_bytes / 1_000_000, 1),
+        "last_modified": (meta.get("lastModified") or "")[:10],
+        "suggested_repo": suggested if not compatible else "",
+        "error": error,
+        **cache,
+    }
+
+
+def whisper_preset_for(source: str) -> str:
+    raw = (source or "").strip()
+    if raw.lower() in WHISPER_PRESETS:
+        return raw.lower()
+    repo = whisper_repo_id(raw) if raw else ""
+    for key, item in WHISPER_PRESETS.items():
+        if raw in {item["model"], item["repo_id"]} or repo == item["repo_id"]:
+            return key
+    return "custom"
+
+
+def whisper_models_status(current_model: str) -> dict:
+    try:
+        active_source = parse_whisper_source(current_model or "small")
+    except ValueError:
+        active_source = (current_model or "small").strip() or "small"
+    tier = whisper_preset_for(active_source)
+    presets = []
+    for key in ("low", "medium", "best"):
+        item = WHISPER_PRESETS[key]
+        cache = whisper_cache_info(item["model"])
+        presets.append({**item, **cache, "active": tier == key})
+    custom_source = active_source if tier == "custom" else ""
+    custom_info = whisper_cache_info(custom_source) if custom_source else {"installed": False, "path": "", "disk_mb": 0.0}
+    return {
+        "current": active_source,
+        "active_tier": tier,
+        "custom_source": custom_source,
+        "custom_info": custom_info,
+        "presets": presets,
+        "pytorch_aliases": dict(_PYTORCH_TO_CT2),
+    }
+
+
+def download_whisper_model(source: str, on_progress: Progress | None = None, cancel=None) -> dict:
+    """Download a CTranslate2 Whisper model from HuggingFace Hub with cancellation and byte progress."""
+    def check_cancel():
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("unduhan model Whisper dibatalkan")
+
+    check_cancel()
+    model_arg = parse_whisper_source(source)
+    repo_id = whisper_repo_id(model_arg)
+    if Path(model_arg).is_dir():
+        return {"model": model_arg, "repo_id": repo_id, **whisper_cache_info(model_arg)}
+
+    while not _whisper_dl_lock.acquire(timeout=0.1):
+        check_cancel()
+    try:
+        check_cancel()
+        if on_progress:
+            on_progress(0.02, f"Memeriksa {repo_id}...")
+        info = inspect_hf_whisper_repo(model_arg)
+        if info["error"] and not info["compatible"]:
+            raise ValueError(info["error"])
+        check_cancel()
+        cache = whisper_cache_info(model_arg)
+        if cache["installed"]:
+            if on_progress:
+                on_progress(1.0, f"{repo_id} sudah terpasang")
+            return {"model": model_arg, "repo_id": repo_id, **cache}
+
+        try:
+            import huggingface_hub
+            from faster_whisper.utils import disabled_tqdm
+        except ImportError as error:
+            raise RuntimeError("faster-whisper belum terpasang. Jalankan: pip install -r requirements.txt") from error
+
+        total_bytes = max(1, int((info.get("size_mb") or 500) * 1_000_000))
+        state = {"done": 0}
+        state_lock = threading.Lock()
+
+        class _ProgressTqdm(disabled_tqdm):
+            def __init__(self, *args, **kwargs):
+                self._byte_bar = kwargs.get("unit") == "B"
+                kwargs["disable"] = False
+                super().__init__(*args, **kwargs)
+
+            def display(self, *args, **kwargs):
+                return
+
+            def update(self, n=1):
+                check_cancel()
+                super().update(n)
+                if not self._byte_bar or not n or not on_progress:
+                    return
+                with state_lock:
+                    state["done"] += int(n)
+                    done_mb = state["done"] / 1_000_000
+                    tot_mb = total_bytes / 1_000_000
+                    frac = min(0.98, 0.03 + 0.95 * (state["done"] / total_bytes))
+                on_progress(frac, f"Mengunduh {repo_id} ({done_mb:.0f}/{tot_mb:.0f} MB)")
+
+        if on_progress:
+            on_progress(0.03, f"Mengunduh {repo_id}...")
+        resolved = huggingface_hub.snapshot_download(
+            repo_id,
+            allow_patterns=_ALLOW_PATTERNS,
+            tqdm_class=_ProgressTqdm,
+        )
+        check_cancel()
+        if not (Path(resolved) / "model.bin").is_file():
+            raise ValueError(f"Unduhan {repo_id} tidak lengkap: file model.bin tidak ditemukan.")
+        final_cache = whisper_cache_info(model_arg)
+        if on_progress:
+            on_progress(1.0, f"{repo_id} siap digunakan")
+        return {"model": model_arg, "repo_id": repo_id, **final_cache}
+    finally:
+        _whisper_dl_lock.release()
+
+
+def delete_whisper_cache(source: str) -> dict:
+    model_arg = parse_whisper_source(source)
+    repo_id = whisper_repo_id(model_arg)
+    if "/" not in repo_id:
+        raise ValueError("Hanya cache model HuggingFace yang bisa dihapus.")
+    cache_root = _hf_hub_cache_dir().resolve()
+    target = (cache_root / f"models--{repo_id.replace('/', '--')}").resolve()
+    if not target.is_relative_to(cache_root):
+        raise ValueError("Lokasi cache tidak valid.")
+    removed = False
+    if target.is_dir():
+        shutil.rmtree(target)
+        removed = True
+    return {"removed": removed, "repo_id": repo_id}
 
 
 def trim_process_memory() -> None:
@@ -170,8 +544,9 @@ def transcribe(
             "faster-whisper is not installed. Run: pip install -r requirements.txt"
         ) from error
 
+    model_source = parse_whisper_source(model_size)
     if on_progress:
-        on_progress(0.02, f"loading whisper model '{model_size}'")
+        on_progress(0.02, f"loading whisper model '{model_source}'")
     segments = None
     model = None
     temp_wav: Path | None = None
@@ -193,7 +568,7 @@ def transcribe(
         else:
             temp_wav = _extract_speech_wav(video, cancel)
             audio_input = str(temp_wav) if temp_wav is not None else str(video)
-        model = WhisperModel(model_size, device=device, compute_type=compute_type)
+        model = WhisperModel(model_source, device=device, compute_type=compute_type)
         transcribe_kwargs: dict = {
             "word_timestamps": True,
             "vad_filter": True,
@@ -210,7 +585,7 @@ def transcribe(
         segments, info = model.transcribe(audio_input, **transcribe_kwargs)
         total = float(info.duration or 0)
         data: dict = {"language": info.language, "duration": total,
-                      "model": model_size, "segments": []}
+                      "model": model_source, "segments": []}
         for segment in segments:
             if cancel is not None and cancel.is_set():
                 raise Cancelled("transcription cancelled")
