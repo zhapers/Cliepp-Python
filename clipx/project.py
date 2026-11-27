@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import copy
 import os
 import re
 import shutil
@@ -18,6 +19,7 @@ from .media import CREATE_NO_WINDOW, probe
 
 PROJECTS_DIR = APP_DIR / "projects"
 _lock = threading.Lock()
+_listing_cache = {}
 
 
 def _now() -> str:
@@ -47,7 +49,11 @@ def _write_json(path: Path, data: dict) -> None:
 
 
 def _load(pid: str) -> dict:
-    return json.loads((project_dir(pid) / "project.json").read_text(encoding="utf-8"))
+    data = json.loads((project_dir(pid) / "project.json").read_text(encoding="utf-8"))
+    for style in [data.get("style"), *(clip.get("style") for clip in data.get("clips", []))]:
+        if isinstance(style, dict) and "uppercase" in style:
+            style.setdefault("case", "upper" if style.pop("uppercase") else "as")
+    return data
 
 
 def _save(project: dict) -> dict:
@@ -65,7 +71,8 @@ def create(source_path: Path, original: str, name: str | None = None, *, owned=F
         "created": now, "updated": now, "status": "new", "error": "",
         "source": {"path": str(source_path), "original": original, "duration": info.duration,
                    "width": info.width, "height": info.height, "owned": bool(owned)},
-        "language": "", "languages": [], "options": {}, "style": {}, "clips": [], "renders": [],
+        "language": "", "languages": [], "options": {}, "style": {"max_words": 1, "case": "as"}, "clips": [], "renders": [],
+        "post_tags": [], "post_source": [],
     }
     with _lock:
         directory = project_dir(data["id"])
@@ -173,12 +180,44 @@ def sweep() -> None:
             cids = {clip["id"] for clip in data.get("clips", [])}
             for kind in ("thumbs", "strips", "waves"):
                 for path in (directory / kind).glob("*"):
+                    if kind == "thumbs" and path.name.startswith("render-"):
+                        continue
                     if path.name.split("-", 1)[0] not in cids:
                         unlink(path)
 
 
 def list_all() -> list[dict]:
     with _lock:
-        projects = [json.loads(path.read_text(encoding="utf-8"))
-                    for path in PROJECTS_DIR.glob("*/project.json")]
+        paths = set(PROJECTS_DIR.glob("*/project.json"))
+        for stale in _listing_cache.keys() - paths:
+            del _listing_cache[stale]
+        projects = []
+        for path in paths:
+            try:
+                stat = path.stat()
+                stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+                if path not in _listing_cache or _listing_cache[path][0] != stamp:
+                    _listing_cache[path] = (stamp, json.loads(path.read_text(encoding="utf-8")))
+                projects.append(copy.deepcopy(_listing_cache[path][1]))
+            except (OSError, ValueError):
+                continue
     return sorted(projects, key=lambda item: item["updated"], reverse=True)
+
+
+def list_renders() -> list[dict]:
+    # ponytail: latest per clip/format/lang/variant only; retaining older renders needs
+    # pipeline.py:319-325 to stop deleting them. Cache JSON by mtime, no DB/index.
+    rows = []
+    for p in list_all():
+        directory = project_dir(p["id"]).resolve()
+        clips = {clip["id"]: clip for clip in p.get("clips", [])}
+        for render in p.get("renders", []):
+            path = (directory / render["file"]).resolve()
+            if not path.is_relative_to(directory / "renders"):
+                continue
+            clip = clips.get(render.get("clip_id"), {})
+            rows.append({**render, "project_id": p["id"], "project_name": p["name"],
+                         "title": clip.get("title") or "Deleted clip", "score": clip.get("score", 0),
+                         "duration": render.get("duration", max(0, clip.get("end", 0) - clip.get("start", 0))),
+                         "path": str(path), "exists": path.is_file(), "editable": bool(clip)})
+    return rows
