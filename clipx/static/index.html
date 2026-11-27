@@ -364,6 +364,14 @@
             <div class="lay-dst" data-el="ldst" hidden></div>
             <svg class="guide" data-el="guides" viewBox="0 0 1080 1920" preserveAspectRatio="none" aria-hidden="true" hidden></svg>
           </div>
+          <div class="fs-bar" data-el="fsbar">
+            <button class="ibtn" type="button" data-el="fsplay" aria-label="Play" title="Play (Space)"><svg class="bi" aria-hidden="true"><use href="#bi-play-fill"/></svg></button>
+            <button class="ibtn" type="button" data-el="fsback" aria-label="Back 5 seconds" title="Back 5s"><svg class="bi" aria-hidden="true"><use href="#bi-arrow-counterclockwise"/></svg></button>
+            <button class="ibtn" type="button" data-el="fsfwd" aria-label="Forward 5 seconds" title="Forward 5s"><svg class="bi" aria-hidden="true"><use href="#bi-arrow-clockwise"/></svg></button>
+            <span class="time" data-el="fstime">0:00 / 0:00</span>
+            <span class="rng"><input class="fs-seek" type="range" min="0" max="1" step="0.01" value="0" data-el="fsseek" aria-label="Position in clip"></span>
+            <button class="ibtn" type="button" data-el="fsexit" aria-label="Exit fullscreen" title="Exit fullscreen (F or Esc)"><svg class="bi" aria-hidden="true"><use href="#bi-fullscreen-exit"/></svg></button>
+          </div>
         </div>
         <div class="transport">
           <span class="time" data-el="time">0:00 / 0:00</span>
