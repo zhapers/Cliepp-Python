@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from ctypes import wintypes
+from pathlib import Path
 
 _job_handle = None
 
@@ -172,16 +173,31 @@ def main() -> int:
             if not thread.is_alive() or time.monotonic() > deadline:
                 raise RuntimeError("local server failed to start")
             time.sleep(.05)
-        window = webview.create_window("Cliepp", url, width=1280, height=820, min_size=(980, 640), maximized=True)
+        window = webview.create_window("Cliepp", url, width=1280, height=820, min_size=(720, 600), maximized=True)
+
+        last_sound_dir = None
 
         def dialog(kind):
+            nonlocal last_sound_dir
             filters = ("Cookies (*.txt)",) if kind == "cookies" else ("Video (*.mp4;*.mkv;*.mov;*.webm;*.avi;*.m4v)", "All files (*.*)")
             if kind == "image":
                 filters = ("Image (*.png;*.jpg;*.jpeg;*.webp)",)
             if kind == "srt":
                 filters = ("Subtitles (*.srt)",)
+            if kind == "sfx":
+                filters = ("Sound (*.wav;*.mp3;*.m4a;*.aac;*.ogg;*.flac;*.mp4;*.mov;*.mkv;*.webm)", "All files (*.*)")
+            if kind == "outro":
+                filters = ("Outro (*.mp4;*.mkv;*.mov;*.webm;*.avi;*.m4v;*.png;*.jpg;*.jpeg;*.webp)",)
+            directory = {}
+            if kind == "sfx":
+                default = Path(r"D:\.klipper_project\asset\SFX")
+                start_dir = last_sound_dir or (default if default.is_dir() else None)
+                if start_dir:
+                    directory["directory"] = str(start_dir)
             paths = window.create_file_dialog(webview.FileDialog.FOLDER if kind == "folder" else webview.FileDialog.OPEN,
-                                             allow_multiple=False, file_types=filters)
+                                             allow_multiple=False, file_types=filters, **directory)
+            if paths and kind == "sfx":
+                last_sound_dir = Path(paths[0]).parent
             return str(paths[0]) if paths else None
 
         web.open_dialog = dialog
