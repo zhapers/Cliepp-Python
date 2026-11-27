@@ -1221,6 +1221,9 @@ body[data-route="studio"] .tb-title > .sub, body[data-route="studio"] .clip-swit
 .wh-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
 .wh-card-top .badge.ok { color: var(--ok); }
 .wh-repo { font-size: 11px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.wh-head { flex-wrap: wrap; align-items: flex-start; }
+.badge.wh-now { height: auto; min-height: 24px; max-width: 100%; padding: 4px 10px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; flex: 0 1 auto; }
+.wh-eff { font-size: 11.5px; overflow-wrap: anywhere; }
 @media (max-width: 1000px) {
   .studio-body { grid-template-columns: 272px minmax(0, 1fr); }
   .studio .ed { grid-template-columns: minmax(0, 1fr) 0 268px; }
