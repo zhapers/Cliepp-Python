@@ -3949,7 +3949,94 @@ def test_timeline_actions(_encoder):
                         check(name + " no duplicate linked audio", len(onsets) == len(expected), str((expected, onsets)))
 
 
+def test_whisper_models():
+    import io
+    from fastapi.testclient import TestClient
+    from clipx import config, transcribe, web
+    print("Whisper model selection & custom HuggingFace")
+    check("whisper preset count", set(transcribe.WHISPER_PRESETS) == {"low", "medium", "best"})
+    check("whisper low preset", transcribe.parse_whisper_source("low") == "small")
+    check("whisper medium preset", transcribe.parse_whisper_source("medium") == "Zoont/faster-whisper-large-v3-turbo-int8-ct2")
+    check("whisper best preset", transcribe.parse_whisper_source("best") == "deepdml/faster-whisper-large-v3-turbo-ct2")
+    check("whisper presets multilingual", all(p["multilingual"] for p in transcribe.WHISPER_PRESETS.values()))
+    check("whisper url tree/main parsed",
+          transcribe.parse_whisper_source("https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2/tree/main") == "deepdml/faster-whisper-large-v3-turbo-ct2")
+    check("whisper hf.co parsed", transcribe.parse_whisper_source("hf.co/Systran/faster-whisper-medium.git") == "Systran/faster-whisper-medium")
+    for bad in ("", "https://example.com/a/b", "https://huggingface.co/onlyowner", "bad\nline", "not a repo!!"):
+        threw = False
+        try:
+            transcribe.parse_whisper_source(bad)
+        except ValueError:
+            threw = True
+        check(f"whisper rejects {bad[:24]!r}", threw)
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        hub_cache = root / "hf" / "hub"
+        snap = hub_cache / "models--Zoont--faster-whisper-large-v3-turbo-int8-ct2" / "snapshots" / "rev1"
+        snap.mkdir(parents=True, exist_ok=True)
+        (snap / "model.bin").write_bytes(b"ct2" * 1000)
+        env_file = root / ".env"
+        env_file.write_text("WHISPER_MODEL=small\n", encoding="utf-8")
+
+        class _FakeResp:
+            def __init__(self, payload):
+                self._raw = json.dumps(payload).encode("utf-8")
+            def read(self):
+                return self._raw
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=12):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "openai/whisper-large-v3-turbo" in url:
+                return _FakeResp({"id": "openai/whisper-large-v3-turbo", "lastModified": "2026-01-01T00:00:00Z",
+                                  "siblings": [{"rfilename": "model.safetensors", "size": 1_600_000_000}]})
+            return _FakeResp({"id": "deepdml/faster-whisper-large-v3-turbo-ct2", "lastModified": "2026-02-22T00:00:00Z",
+                              "siblings": [{"rfilename": "model.bin", "size": 1_620_000_000}, {"rfilename": "config.json", "size": 2000}]})
+
+        orig_hub = os.environ.get("HF_HUB_CACHE")
+        os.environ["HF_HUB_CACHE"] = str(hub_cache)
+        try:
+            def fake_load_settings():
+                env_vals = dict(line.split("=", 1) for line in env_file.read_text(encoding="utf-8").splitlines() if "=" in line)
+                return config.Settings(whisper_model=env_vals.get("WHISPER_MODEL", "small"))
+
+            def fake_save_env(updates):
+                cur = dict(line.split("=", 1) for line in env_file.read_text(encoding="utf-8").splitlines() if "=" in line)
+                cur.update(updates)
+                env_file.write_text("\n".join(f"{k}={v}" for k, v in cur.items()) + "\n", encoding="utf-8")
+
+            with patch.object(config, "ENV_FILE", env_file), \
+                 patch.object(web, "load_settings", side_effect=fake_load_settings), \
+                 patch.object(web, "save_env", side_effect=fake_save_env), \
+                 patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                 TestClient(web.app, base_url="http://127.0.0.1") as client:
+                st = client.get("/api/whisper/models").json()
+                med = next(p for p in st["presets"] if p["id"] == "medium")
+                check("whisper medium cache detected", med["installed"] is True and st["active_tier"] == "low")
+                bad_ins = client.post("/api/whisper/inspect", json={"source": "https://huggingface.co/openai/whisper-large-v3-turbo/tree/main"}).json()
+                check("whisper pytorch repo flagged with suggestion", not bad_ins["compatible"] and bad_ins["suggested_repo"] == "deepdml/faster-whisper-large-v3-turbo-ct2")
+                ok_ins = client.post("/api/whisper/inspect", json={"source": "https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2/tree/main"}).json()
+                check("whisper ct2 repo compatible", ok_ins["compatible"] and ok_ins["size_mb"] > 1000)
+                check("whisper select rejects raw pytorch", client.post("/api/whisper/select", json={"source": "https://huggingface.co/openai/whisper-large-v3-turbo/tree/main"}).status_code == 400)
+                sel = client.post("/api/whisper/select", json={"source": "medium"})
+                check("whisper select medium ok", sel.status_code == 200 and sel.json()["config"]["whisper_model"] == "Zoont/faster-whisper-large-v3-turbo-int8-ct2")
+                dl_bad = client.post("/api/whisper/download", json={"source": "bad\nurl"})
+                check("whisper download rejects invalid url", dl_bad.status_code == 400)
+                dl_res = client.post("/api/whisper/delete", json={"source": "medium"})
+                check("whisper delete resets active to small", dl_res.status_code == 200 and dl_res.json()["removed"] and dl_res.json()["config"]["whisper_model"] == "small")
+        finally:
+            if orig_hub is None:
+                os.environ.pop("HF_HUB_CACHE", None)
+            else:
+                os.environ["HF_HUB_CACHE"] = orig_hub
+
+
 def main() -> int:
+    test_whisper_models()
     test_timeline_followup()
     test_milestone_timeline()
     test_milestone_two()
