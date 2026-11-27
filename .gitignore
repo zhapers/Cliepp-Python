@@ -5,3 +5,15 @@ __pycache__/
 clips/
 out/
 work/
+build/
+dist/
+Cliepp-Portable/
+portable/
+*.zip
+backup/
+.openchamber/
+.opencode/
+_check_run.txt
+
+.slim/deepwork/
+native/tools/
