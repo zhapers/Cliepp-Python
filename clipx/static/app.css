@@ -1218,6 +1218,9 @@ body[data-route="studio"] .tb-title > .sub, body[data-route="studio"] .clip-swit
 .provider-card:hover { background: var(--bg-hover); border-color: var(--line-strong); }
 .provider-card[aria-pressed="true"] { border-color: var(--accent-primary); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent-primary); }
 .provider-card .badge { white-space: normal; background: transparent; border: 0; padding: 0; height: auto; color: var(--accent-primary); }
+.wh-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.wh-card-top .badge.ok { color: var(--ok); }
+.wh-repo { font-size: 11px; color: var(--text-secondary); overflow-wrap: anywhere; }
 @media (max-width: 1000px) {
   .studio-body { grid-template-columns: 272px minmax(0, 1fr); }
   .studio .ed { grid-template-columns: minmax(0, 1fr) 0 268px; }
