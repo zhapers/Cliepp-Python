@@ -4035,7 +4035,109 @@ def test_whisper_models():
                 os.environ["HF_HUB_CACHE"] = orig_hub
 
 
+def test_updater_portable():
+    import http.server
+    import threading
+    import time
+    import zipfile
+    from clipx import desktop, updater
+    print("Portable auto-updater & robocopy job breakaway")
+    check("updater default repo is public", updater.DEFAULT_REPO == "zhapers/Cliepp")
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        app_dir = root / "Cliepp-Portable"
+        data_dir = app_dir / "data"
+        internal_dir = app_dir / "_internal"
+        data_dir.mkdir(parents=True)
+        internal_dir.mkdir(parents=True)
+        (app_dir / "portable.txt").write_text("portable", encoding="utf-8")
+        (app_dir / "Cliepp.exe").write_bytes(b"old-exe")
+        (app_dir / ".env").write_text("LLM_API_KEY=keep-me\n", encoding="utf-8")
+        (internal_dir / "ver.txt").write_text("0.1.0", encoding="utf-8")
+        (data_dir / "project.json").write_text('{"id":"keep"}', encoding="utf-8")
+        (data_dir / "updater.json").write_text(json.dumps({"repo": "zhapers/Cliepp-Python", "token": "", "auto_update": True}), encoding="utf-8")
+
+        # Build realistic mock portable release zip (v9.9.9)
+        zip_file = root / "Cliepp-Portable-win64.zip"
+        with zipfile.ZipFile(zip_file, "w") as zf:
+            zf.writestr("Cliepp-Portable/Cliepp.exe", b"new-exe")
+            zf.writestr("Cliepp-Portable/_internal/ver.txt", "9.9.9")
+            zf.writestr("Cliepp-Portable/_internal/extra.txt", "new-file")
+            zf.writestr("Cliepp-Portable/data/.env.example", "NEW_SHOULD_NOT_OVERWRITE=1")
+
+        zip_bytes = zip_file.read_bytes()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.endswith("/releases/latest"):
+                    payload = json.dumps({
+                        "tag_name": "v9.9.9",
+                        "name": "Cliepp Portable v9.9.9",
+                        "body": "Test release",
+                        "assets": [{"name": "Cliepp-Portable-win64.zip", "size": len(zip_bytes),
+                                    "browser_download_url": f"http://127.0.0.1:{self.server.server_address[1]}/Cliepp-Portable-win64.zip"}],
+                    }).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(payload)
+                elif self.path == "/Cliepp-Portable-win64.zip":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(zip_bytes)))
+                    self.end_headers()
+                    self.wfile.write(zip_bytes)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+            def log_message(self, *args):
+                return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            def local_gh_get(url, token="", timeout=8):
+                with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/releases/latest", timeout=5) as r:
+                    return json.loads(r.read().decode())
+
+            with patch.object(updater, "APP_DIR", data_dir), \
+                 patch.object(updater, "_gh_get_json", side_effect=local_gh_get):
+                prefs = updater._raw_prefs()
+                check("updater migrates legacy private repo without token", prefs["repo"] == "zhapers/Cliepp" and prefs["auto_update"] is True)
+                dl = updater.download_update()
+                check("updater downloads and stages v9.9.9", dl["updated"] and dl["staged"] and dl["version"] == "9.9.9")
+                st = updater.status()
+                check("updater status shows staged v9.9.9", st["staged"] and st["staged_version"] == "9.9.9")
+
+                # Spawn child process inside Windows Job Object (KILL_ON_JOB_CLOSE) and verify
+                # apply_staged_update's cmd.exe breaks away cleanly, mirrors files, and preserves data/.
+                helper = (
+                    "import clipx.desktop as d, clipx.updater as u, pathlib, sys; "
+                    f"u.APP_DIR = pathlib.Path({str(data_dir)!r}); "
+                    "u.is_frozen = lambda: True; "
+                    f"u.sys.executable = {str(app_dir / 'Cliepp.exe')!r}; "
+                    "d._contain_children(); "
+                    "res = u.apply_staged_update(relaunch=False); "
+                    "print(res['restarting'], flush=True); "
+                    "import time; time.sleep(5)"
+                )
+                proc = subprocess.run([sys.executable, "-c", helper], capture_output=True, text=True, timeout=15)
+                check("updater child job process exited cleanly", proc.returncode == 0 and "True" in proc.stdout, proc.stderr)
+
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and (updater._staged_path().exists() or (internal_dir / "ver.txt").read_text(encoding="utf-8") != "9.9.9"):
+                    time.sleep(0.15)
+                check("updater mirrors new _internal files", (internal_dir / "ver.txt").read_text(encoding="utf-8") == "9.9.9" and (internal_dir / "extra.txt").read_text(encoding="utf-8") == "new-file")
+                check("updater preserves data/ .env and portable.txt", (data_dir / "project.json").read_text(encoding="utf-8") == '{"id":"keep"}' and (app_dir / ".env").read_text(encoding="utf-8") == "LLM_API_KEY=keep-me\n" and (app_dir / "portable.txt").exists())
+                check("updater cleans staged marker", not updater._staged_path().exists())
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 def main() -> int:
+    test_updater_portable()
     test_whisper_models()
     test_timeline_followup()
     test_milestone_timeline()
