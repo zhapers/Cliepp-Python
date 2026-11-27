@@ -313,7 +313,8 @@ def config():
             "has_key": bool(s.api_key), "key_hint": s.api_key[-4:] if len(s.api_key) >= 12 else "",
             "providers": {name: {"base_url": p["base_url"], "model": p["model"]} for name, p in PROVIDERS.items()},
             "reframe": s.reframe, "min_seconds": s.min_seconds, "max_seconds": s.max_seconds,
-            "clip_count": s.clip_count, "whisper_model": s.whisper_model, "llm_ready": s.has_llm,
+            "clip_count": s.clip_count, "whisper_model": s.whisper_model, "whisper_dir": s.whisper_dir,
+            "llm_ready": s.has_llm,
             "fonts": captions.available_fonts(), "formats": list(reframe.FORMATS), "desktop": open_dialog is not None}
 
 
@@ -1492,23 +1493,57 @@ class WhisperSourceInput(BaseModel):
 
 class WhisperDownloadInput(WhisperSourceInput):
     activate: bool = True
+    cache_dir: str | None = Field(None, max_length=400)
+
+
+class WhisperDirInput(BaseModel):
+    whisper_dir: str = Field("", max_length=400)
+
+
+def _validate_whisper_dir(value: str) -> str:
+    cleaned = (value or "").strip()
+    if "\n" in cleaned or "\r" in cleaned:
+        raise HTTPException(400, "lokasi folder model tidak valid")
+    if not cleaned:
+        return ""
+    target = Path(cleaned)
+    if not target.is_absolute():
+        raise HTTPException(400, "folder model harus berupa path lengkap (mis. D:\\Models\\Whisper)")
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise HTTPException(400, f"tidak bisa membuat folder model: {error}") from error
+    if not target.is_dir():
+        raise HTTPException(400, "path tujuan bukan folder")
+    return str(target)
 
 
 @app.get("/api/whisper/models")
 def whisper_models():
-    return transcribe_mod.whisper_models_status(load_settings().whisper_model)
+    s = load_settings()
+    return transcribe_mod.whisper_models_status(s.whisper_model, s.whisper_dir)
+
+
+@app.post("/api/whisper/dir")
+def whisper_dir(body: WhisperDirInput):
+    value = _validate_whisper_dir(body.whisper_dir)
+    save_env({"WHISPER_DIR": value})
+    s = load_settings()
+    return {"whisper_dir": value, "config": config(), "whisper": transcribe_mod.whisper_models_status(s.whisper_model, value)}
 
 
 @app.post("/api/whisper/inspect")
 def whisper_inspect(body: WhisperSourceInput):
+    s = load_settings()
     try:
-        return transcribe_mod.inspect_hf_whisper_repo(body.source)
+        return transcribe_mod.inspect_hf_whisper_repo(body.source, s.whisper_dir)
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
 
 
 @app.post("/api/whisper/select")
 def whisper_select(body: WhisperSourceInput):
+    s = load_settings()
     try:
         model_arg = transcribe_mod.parse_whisper_source(body.source)
         repo_id = transcribe_mod.whisper_repo_id(model_arg)
@@ -1521,7 +1556,7 @@ def whisper_select(body: WhisperSourceInput):
             f"Repo '{repo_id}' memakai format PyTorch (bukan CTranslate2 model.bin). Gunakan: {suggested}",
         )
     save_env({"WHISPER_MODEL": model_arg})
-    return {"config": config(), "whisper": transcribe_mod.whisper_models_status(model_arg)}
+    return {"config": config(), "whisper": transcribe_mod.whisper_models_status(model_arg, s.whisper_dir)}
 
 
 @app.post("/api/whisper/download")
@@ -1530,12 +1565,18 @@ def whisper_download(body: WhisperDownloadInput):
         model_arg = transcribe_mod.parse_whisper_source(body.source)
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
+    if body.cache_dir is not None:
+        chosen_dir = _validate_whisper_dir(body.cache_dir)
+        save_env({"WHISPER_DIR": chosen_dir})
+    else:
+        chosen_dir = load_settings().whisper_dir
 
     def work(job):
         result = transcribe_mod.download_whisper_model(
             model_arg,
             on_progress=lambda f, m: _event(job, {"stage": "download", "message": m, "progress": f}),
             cancel=job.cancel,
+            cache_dir=chosen_dir,
         )
         if body.activate:
             save_env({"WHISPER_MODEL": result["model"]})
@@ -1546,16 +1587,17 @@ def whisper_download(body: WhisperDownloadInput):
 
 @app.post("/api/whisper/delete")
 def whisper_delete(body: WhisperSourceInput):
+    s = load_settings()
     try:
         model_arg = transcribe_mod.parse_whisper_source(body.source)
-        res = transcribe_mod.delete_whisper_cache(model_arg)
+        res = transcribe_mod.delete_whisper_cache(model_arg, s.whisper_dir)
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
-    current = load_settings().whisper_model
+    current = s.whisper_model
     if current == model_arg and current != "small":
         save_env({"WHISPER_MODEL": "small"})
         current = "small"
-    return {**res, "config": config(), "whisper": transcribe_mod.whisper_models_status(current)}
+    return {**res, "config": config(), "whisper": transcribe_mod.whisper_models_status(current, s.whisper_dir)}
 
 
 async def _preview_work(request, work):
