@@ -8,31 +8,168 @@ import math
 import re
 import shutil
 import sys
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-APP_DIR = Path(os.environ.get("CLIPX_HOME") or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "clipx")
+
+
+def _resolve_app_dir() -> Path:
+    if os.environ.get("CLIPX_HOME"):
+        return Path(os.environ["CLIPX_HOME"])
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        if (exe_dir / "portable.txt").is_file() or (exe_dir / "data").is_dir():
+            return exe_dir / "data"
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "clipx"
+
+
+APP_DIR = _resolve_app_dir()
 ENV_FILE = (APP_DIR if getattr(sys, "frozen", False) else ROOT) / ".env"
+if getattr(sys, "frozen", False) and (Path(sys.executable).resolve().parent / "portable.txt").is_file():
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("HF_HOME", str(APP_DIR / "cache" / "hf"))
 BRANDING_DEFAULTS = {
     "watermark": {"enabled": False, "path": "", "x": 0.95, "y": 0.05, "scale": 0.18, "opacity": 0.85},
     "intro": {"enabled": False, "path": ""},
-    "outro": {"enabled": False, "path": ""},
+    "outro": {"enabled": False, "path": "", "transition": "cut", "transition_duration": .75, "hex": False,
+              "cta": {"enabled": False, "x": .5, "y": .7}, "click_at": None,
+              "generate": {"enabled": False, "channel": "", "cta_text": "Ikuti channel"}},
+    "seam_handle": {"enabled": False, "text": "", "y": None, "size": 56, "color": "#FFD166", "outline": "#100F0E"},
+    "bottom_banner": {"enabled": False, "path": "", "y": .76, "width": .75},
+    "sfx": {"hook": {"enabled": False, "path": ""}, "transition": {"enabled": False, "path": ""},
+            "click": {"enabled": False, "path": ""}, "main_gain": 1.0, "sfx_gain": 1.0},
     "hook": {"enabled": False, "duration": 3.0, "font": "Arial", "size": 84,
-             "color": "#FFFFFF", "box": "#000000", "box_opacity": 0.75, "shape": "box", "y": 0.22},
+             "color": "#FFFFFF", "box": "#000000", "box_opacity": 0.75, "shape": "box", "y": 0.22,
+              "line_spacing": 0, "letter_spacing": 0, "padding": 0.08, "align": "center", "radius": 0, "tilt": 0,
+              "animation": "none", "micro_zoom": False},
+}
+
+# Geometry uses the existing layout/split/face compositor. Rectangles are normalized.
+_FULL = {"x": 0, "y": 0, "w": 1, "h": 1}
+_FACECAM = {"x": .7, "y": 0, "w": .3, "h": .3}
+DEFAULT_CLIP_CROP = {
+    "mode": "split",
+    "keyframes": [],
+    "split": {
+        "ratio": 0.35,
+        "swap": False,
+        "a": {"x": 0.72, "y": 0.69, "w": 0.28, "h": 0.31},
+        "b": {"x": 0.28, "y": 0.0, "w": 0.44, "h": 1.0},
+    },
 }
 
 
+def default_clip_crop() -> dict:
+    """Return an isolated copy of the default split layout crop for new clips."""
+    return deepcopy(DEFAULT_CLIP_CROP)
+def _pane(role, src, x, y, w, h, **extra):
+    return {"label": role, "src": dict(src), "dst": dict(x=x, y=y, w=w, h=h), "shape": "rect", **extra}
+
+def _template(tid, name, description, panes=None, *, mode="layout", seam=.5, anchor=.7, **extra):
+    crop = {"mode": mode, "keyframes": [], "zoom": 1, "y": .5, "template": tid, **extra}
+    if panes:
+        crop["layout"] = {"template": tid, "bg": "blur", "color": "#101014", "gap": 0,
+                          "radius": 0, "border": 0, "border_color": "#ffffff", "motion": "none", "panes": panes}
+    zones = ([{"role": "blur", **_FULL}] if panes else []) + [
+        {"role": p["label"], **p["dst"]} for p in panes or []]
+    if not panes:
+        zones = ([{"role": "facecam", "x": 0, "y": 0, "w": 1, "h": .5},
+                  {"role": "gameplay", "x": 0, "y": .5, "w": 1, "h": .5}] if mode == "split" else
+                 [{"role": "facecam", **_FULL}])
+    return dict(id=tid, name=name, description=description, kind=mode, crop=crop,
+                preview={"zones": zones, "seam_y": seam, "caption_y": anchor})
+
+LAYOUT_TEMPLATES = {item["id"]: item for item in (
+    _template("streamer_stack", "Streamer Stack", "Facecam atas, gameplay utuh, latar blur.", [
+        _pane("facecam", _FACECAM, 0, 0, 1, .35),
+        _pane("gameplay", _FULL, 0, .35, 1, .31640625, fit="contain")], seam=.345),
+    _template("reverse_stack", "Tumpuk Balik", "Gameplay atas, facecam besar di bawah.", [
+        _pane("gameplay", _FULL, 0, 0, 1, .31640625, fit="contain"),
+        _pane("facecam", _FACECAM, 0, .33, 1, .67)], seam=.33, anchor=.6),
+    _template("cinema_pip", "Sinema + PiP", "Gameplay utuh dengan facecam mengambang.", [
+        _pane("gameplay", _FULL, 0, .34, 1, .31640625, fit="contain"),
+        _pane("facecam", _FACECAM, .62, .12, .32, .19, radius=48)], seam=.32),
+    _template("dual_split", "Bagi Dua 50:50", "Dua panel sama tinggi.", mode="split",
+              split={"ratio": .5, "swap": False, "a": _FACECAM.copy(), "b": _FULL.copy()}),
+    _template("full_vertical", "Vertikal Penuh", "Vertikal penuh mengikuti wajah.", mode="face", seam=None),
+    _template("podcast_grid", "Podcast 2 Orang", "Dua pembicara dalam panel atas dan bawah.", [
+        _pane("speaker1", {"x": 0, "y": 0, "w": .5, "h": 1}, 0, 0, 1, .5),
+        _pane("speaker2", {"x": .5, "y": 0, "w": .5, "h": 1}, 0, .5, 1, .5)]),
+)}
+
+def resolve_layout_template(tid: str) -> dict:
+    if not isinstance(tid, str) or tid not in LAYOUT_TEMPLATES:
+        raise ValueError("unknown layout template")
+    return deepcopy(LAYOUT_TEMPLATES[tid])
+
+# One registry for the API, editor and Settings. Empty overrides disable an action.
+SHORTCUTS = {
+    "save": {"label": "Save project", "default": ["Ctrl+S"]},
+    "undo": {"label": "Undo", "default": ["Ctrl+Z"]},
+    "redo": {"label": "Redo", "default": ["Ctrl+Y", "Ctrl+Shift+Z"]},
+    "split": {"label": "Split at playhead", "default": ["S"]},
+    "delete": {"label": "Delete selection", "default": ["Delete", "Backspace"]},
+    "select_all": {"label": "Select all captions", "default": ["Ctrl+A"]},
+    "fullscreen": {"label": "Toggle fullscreen", "default": ["F"]},
+    "frame_prev": {"label": "Previous frame", "default": ["Comma"]},
+    "frame_next": {"label": "Next frame", "default": ["Period"]},
+    "seek_start": {"label": "Go to start", "default": ["Home"]},
+    "seek_end": {"label": "Go to end", "default": ["End"]},
+    "play": {"label": "Play / pause", "default": ["Space"]},
+}
+KEY_COMBO = re.compile(r"(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Space|Delete|Backspace|Home|End|PageUp|PageDown|Insert|Comma|Period|Slash|Backslash|Semicolon|Quote|BracketLeft|BracketRight|Minus|Equal|Backquote)")
+
+
+def validate_keybindings(data) -> None:
+    if not isinstance(data, dict) or set(data) - SHORTCUTS.keys():
+        raise ValueError("unknown keyboard action")
+    for combo in data.values():
+        if not isinstance(combo, str) or len(combo) > 40 or combo and not KEY_COMBO.fullmatch(combo):
+            raise ValueError("invalid keyboard combination")
+    used = set()
+    for action, info in SHORTCUTS.items():
+        for combo in [data[action]] if action in data else info["default"]:
+            if combo and combo in used:
+                raise ValueError(f"keyboard combination already used: {combo}")
+            if combo:
+                used.add(combo)
+
+
+def load_keybindings() -> dict:
+    try:
+        data = json.loads((APP_DIR / "keyboard.json").read_text(encoding="utf-8"))
+        validate_keybindings(data)
+        return data
+    except (OSError, ValueError, UnicodeError):
+        return {}
+
+
 def _branding_field(field: str, value, default) -> bool:
-    if field in {"enabled", "path"}:
+    if field in {"enabled", "path", "hex", "micro_zoom"}:
         return isinstance(value, type(default))
+    if field in {"text", "channel", "cta_text"}:
+        return isinstance(value, str) and len(value) <= 200
+    if field == "y" and default is None and value is None:
+        return True
+    if field == "animation":
+        return value in ("none", "slam", "bounce")
+    if field == "transition":
+        return value in ("cut", "dissolve")
+    if field == "click_at":
+        return value is None or type(value) in (int, float) and math.isfinite(value) and value >= 0
     if field == "font":
         return isinstance(value, str) and 0 < len(value.strip()) <= 80 and not any(c in value for c in ",\r\n\\{}")
-    if field in {"color", "box"}:
+    if field in {"color", "box", "outline"}:
         return isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value) is not None
     if field == "shape":
-        return isinstance(value, str) and value in {"box", "outline", "none"}
-    low, high = {"scale": (.03, 1), "duration": (.5, 10), "size": (20, 200)}.get(field, (0, 1))
+        return isinstance(value, str) and value in {"box", "block", "outline", "none", "sticker", "banner", "bubble", "marker", "pill"}
+    if field == "align":
+        return isinstance(value, str) and value in {"left", "center", "right"}
+    low, high = {"scale": (.03, 1), "duration": (.5, 10), "size": (20, 200),
+                 "line_spacing": (0, 100), "letter_spacing": (0, 30), "padding": (0, .5), "tilt": (-15, 15),
+                  "transition_duration": (.05, 5), "main_gain": (0, 2), "sfx_gain": (0, 2), "width": (.03, .75)}.get(field, (0, 1))
     return type(value) in (int, float) and math.isfinite(value) and low <= value <= high
 
 
@@ -44,21 +181,33 @@ def load_branding() -> dict:
         data = {}
     if not isinstance(data, dict):
         data = {}
-    result = {key: dict(defaults) for key, defaults in BRANDING_DEFAULTS.items()}
+    result = deepcopy(BRANDING_DEFAULTS)
+    def clean(defaults, values):
+        for field, default in defaults.items():
+            value = values.get(field, default)
+            if isinstance(default, dict):
+                if isinstance(value, dict):
+                    clean(default, value)
+            elif _branding_field(field, value, default):
+                defaults[field] = value
     for key, defaults in BRANDING_DEFAULTS.items():
         values = data.get(key)
         if not isinstance(values, dict):
             continue
-        for field, default in defaults.items():
-            value = values.get(field, default)
-            if _branding_field(field, value, default):
-                result[key][field] = value
+        clean(result[key], values)
     return result
 
 
 def effective_branding(override: dict | None = None) -> dict:
-    return {key: {**section, **(override or {}).get(key, {})}
-            for key, section in load_branding().items()}
+    return merge_branding(load_branding(), override or {})
+
+
+def merge_branding(base: dict, patch: dict) -> dict:
+    result = deepcopy(base)
+    for key, value in patch.items():
+        previous = result.get(key)
+        result[key] = merge_branding(previous if isinstance(previous, dict) else {}, value) if isinstance(value, dict) else value
+    return result
 
 
 def validate_branding(data: dict, base: dict | None = None) -> None:
@@ -67,12 +216,47 @@ def validate_branding(data: dict, base: dict | None = None) -> None:
     for key, values in data.items():
         if not isinstance(values, dict) or set(values) - BRANDING_DEFAULTS[key].keys():
             raise ValueError(f"invalid {key} settings")
-        section = {**BRANDING_DEFAULTS[key], **(base or {}).get(key, {}), **values}
-        if key == "hook":
+        section = merge_branding(merge_branding(BRANDING_DEFAULTS[key], (base or {}).get(key, {})), values)
+        if key == "sfx":
+            from .media import has_audio
+            for field in ("main_gain", "sfx_gain"):
+                if not _branding_field(field, section[field], 1.0):
+                    raise ValueError(f"{field} needs 0..2")
+            for name in ("hook", "transition", "click"):
+                item = section[name]
+                if (not isinstance(item, dict) or set(item) != {"enabled", "path"} or
+                        not isinstance(item["enabled"], bool) or not isinstance(item["path"], str)):
+                    raise ValueError(f"invalid {name} sound settings")
+                if item["path"] and not Path(item["path"]).is_absolute():
+                    raise ValueError(f"invalid {name} sound file path")
+                if item["enabled"]:
+                    if not item["path"] or not Path(item["path"]).is_file():
+                        raise ValueError(f"{name} sound file not found: {item['path']}")
+                    try:
+                        audio = has_audio(Path(item["path"]))
+                    except RuntimeError:
+                        audio = False
+                    if not audio:
+                        raise ValueError(f"{name} sound file has no audio: {item['path']}")
+            continue
+        if key == "outro":
+            generated = section["generate"]
+            if (not isinstance(generated, dict) or set(generated) != {"enabled", "channel", "cta_text"} or
+                    any(not _branding_field(k, generated[k], v) for k, v in BRANDING_DEFAULTS[key]["generate"].items())):
+                raise ValueError("invalid outro generate")
+            for field in ("transition", "transition_duration", "hex", "click_at"):
+                if not _branding_field(field, section[field], BRANDING_DEFAULTS[key][field]):
+                    raise ValueError(f"invalid outro {field}")
+            cta = section["cta"]
+            if (not isinstance(cta, dict) or set(cta) != {"enabled", "x", "y"} or
+                    any(not _branding_field(k, cta[k], v) for k, v in BRANDING_DEFAULTS[key]["cta"].items())):
+                raise ValueError("invalid outro cta")
+        if key in {"hook", "seam_handle", "bottom_banner"}:
             for field, default in BRANDING_DEFAULTS[key].items():
                 if not _branding_field(field, section[field], default):
-                    raise ValueError(f"invalid hook {field}")
-            continue
+                    raise ValueError(f"invalid {key} {field}")
+            if key != "bottom_banner":
+                continue
         if not isinstance(section["enabled"], bool) or not isinstance(section["path"], str):
             raise ValueError(f"invalid {key} enabled/path")
         if key == "watermark":
@@ -82,10 +266,14 @@ def validate_branding(data: dict, base: dict | None = None) -> None:
                     raise ValueError(f"watermark {field} needs {low}..{high}")
         if section["path"]:
             path = Path(section["path"])
-            suffixes = {".png", ".jpg", ".jpeg", ".webp"} if key == "watermark" else {
+            suffixes = {".png"} if key == "bottom_banner" else {".png", ".jpg", ".jpeg", ".webp"} if key == "watermark" else {
                 ".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
+            if key == "outro":
+                suffixes |= {".png", ".jpg", ".jpeg", ".webp"}
             if not path.is_absolute() or path.suffix.lower() not in suffixes:
                 raise ValueError(f"invalid {key} file path")
+        if key == "outro" and section["generate"]["enabled"] and not section["path"]:
+            continue
         if section["enabled"] and (not section["path"] or not Path(section["path"]).is_file()):
             raise ValueError(f"{key} file not found: {section['path']}")
 
