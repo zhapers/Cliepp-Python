@@ -32,6 +32,11 @@ def _close_detector():
             _face_detector = None
 
 
+def release_detector():
+    """Close cached MediaPipe detector so native TFLite memory returns to the OS."""
+    _close_detector()
+
+
 atexit.register(_close_detector)
 
 
@@ -318,46 +323,68 @@ def layout_faces(video: Path, width: int, height: int, start: float, end: float,
 
 
 def track_box(video, width, height, start, end, box, cancel=None, timeout=20):
-    """Track the marked face, not whichever face happens to be largest."""
-    import cv2
+    """Track face motion inside the marked box, keeping the user's framing."""
+    import mediapipe as mp
     import numpy as np
     deadline = time.monotonic() + timeout
-    width, height = _even(480 * width / max(width, height)), _even(480 * height / max(width, height))
     fps = min(5, 599 / max(.001, end - start))
-    keys, template = [], None
-    bw, bh = max(2, round(box["w"] * width)), max(2, round(box["h"] * height))
-    x, y = min(width - bw, round(box["x"] * width)), min(height - bh, round(box["y"] * height))
-    with child_process([ffmpeg(), "-v", "error", "-nostdin", "-ss", str(start), "-i", str(video), "-t", str(end - start),
-        "-vf", f"fps={fps},scale={width}:{height}", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+    bw, bh = min(_even(width), _even(box["w"] * width)), min(_even(height), _even(box["h"] * height))
+    left = max(0, min(width - bw, int(box["x"] * width / 2) * 2))
+    top = max(0, min(height - bh, int(box["y"] * height / 2) * 2))
+    # ponytail: BlazeFace needs square input; tile wide/tall panes rather than squeeze the whole pane.
+    side = min(bw, bh)
+    steps = max(1, math.ceil(max(bw, bh) / side * 1.5))
+    offsets = sorted({(round(i * (bw - side) / max(1, steps - 1)),
+                       round(i * (bh - side) / max(1, steps - 1))) for i in range(steps)})
+    keys, first = [], None
+    x, y = None, None
+    frame_bytes = bw * bh * 3
+    with _detector(cancel, deadline) as detector, child_process([
+        ffmpeg(), "-v", "error", "-nostdin", "-ss", str(start), "-i", str(video), "-t", str(end - start),
+        "-vf", f"fps={fps},crop={bw}:{bh}:{left}:{top}", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
         cancel, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW) as process:
         while len(keys) < 600:
             if cancel is not None and cancel.is_set():
                 raise Cancelled("tracking cancelled")
             if time.monotonic() >= deadline:
                 raise TimeoutError("tracking timed out")
-            data = process.stdout.read(width * height)
+            data = process.stdout.read(frame_bytes)
             if not data:
                 break
-            if len(data) != width * height:
+            if len(data) != frame_bytes:
                 raise RuntimeError("incomplete tracking frame")
-            frame = np.frombuffer(data, np.uint8).reshape(height, width)
-            if template is None:
-                template = frame[y:y + bh, x:x + bw].copy()
-            else:
-                pad = max(bw, bh)
-                left, top = max(0, x - pad), max(0, y - pad)
-                region = frame[top:min(height, y + bh + pad), left:min(width, x + bw + pad)]
-                scores = cv2.matchTemplate(region, template, cv2.TM_SQDIFF_NORMED)
-                score, _, point, _ = cv2.minMaxLoc(scores)
-                if score < .7:
-                    x = round(.5 * x + .5 * (left + point[0]))
-                    y = round(.5 * y + .5 * (top + point[1]))
-            keys.append({"t": len(keys) / fps, "x": min(1 - box["w"], x / width),
-                         "y": min(1 - box["h"], y / height), "w": box["w"], "h": box["h"]})
+            frame = np.frombuffer(data, np.uint8).reshape(bh, bw, 3)
+            boxes = []
+            for ox, oy in offsets:
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled("tracking cancelled")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("tracking timed out")
+                tile = np.ascontiguousarray(frame[oy:oy + side, ox:ox + side])
+                result = detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=tile))
+                boxes += [(ox, oy, detection.bounding_box) for detection in result.detections]
+            if boxes:
+                ox, oy, best = max(boxes, key=lambda item: item[2].width * item[2].height)
+                x = (left + ox + best.origin_x + best.width / 2) / width
+                y = (top + oy + best.origin_y + best.height / 2) / height
+                if first is None:
+                    first = len(keys)
+            keys.append({"t": len(keys) / fps, "x": x, "y": y, "w": box["w"], "h": box["h"]})
         if process.wait():
             if cancel is not None and cancel.is_set():
                 raise Cancelled("tracking cancelled")
             raise RuntimeError("tracking decode failed")
+    if cancel is not None and cancel.is_set():
+        raise Cancelled("tracking cancelled")
+    if time.monotonic() >= deadline:
+        raise TimeoutError("tracking timed out")
+    if first is None:
+        return []
+    xs = _median([key["x"] if key["x"] is not None else keys[first]["x"] for key in keys])
+    ys = _median([key["y"] if key["y"] is not None else keys[first]["y"] for key in keys])
+    for key, x, y in zip(keys, xs, ys):
+        key["x"] = max(0, min(1 - box["w"], box["x"] + x - xs[first]))
+        key["y"] = max(0, min(1 - box["h"], box["y"] + y - ys[first]))
     return keys
 
 
@@ -370,17 +397,62 @@ def crop_size(info: VideoInfo, out_w: int, out_h: int, zoom: float = 1.0) -> tup
 
 def keyframe_expression(keyframes: list, info: VideoInfo, out_w: int, out_h: int,
                         zoom: float = 1.0) -> str | None:
+    keyframes = crop_keyframes(keyframes)
+    if any(len(key) == 4 for key in keyframes):
+        base = max(out_w / info.width, out_h / info.height)
+        width = f"ceil({info.width * base!r}*({crop_value_expression(keyframes, 3, zoom=zoom)})/2)*2"
+        x = crop_value_expression(keyframes, 1, zoom=zoom)
+        return f"floor(clip(({x})*({width})-{out_w}/2,0,({width})-{out_w})/2)*2"
     output_width, _ = crop_size(info, out_w, out_h, zoom)
     max_x = output_width - out_w
     if max_x <= 0 or not keyframes:
         return None
+    if len(keyframes) == 1:
+        value = keyframes[0][1] * output_width - out_w / 2
+        if value == round(value, 1):
+            return path_expression([(keyframes[0][0], value)], max_x)
+    return f"clip(({crop_value_expression(keyframes, 1)})*{output_width}-{out_w}/2,0,{max_x})"
+
+
+def crop_keyframes(keyframes: list | None) -> list[list[float]]:
+    """Validate at the render boundary; legacy pairs retain global zoom/y."""
+    if not isinstance(keyframes, (list, tuple, type(None))) or len(keyframes or []) > MAX_TERMS:
+        raise ValueError(f"crop allows at most {MAX_TERMS} keyframes")
     points = {}
-    for t, x in keyframes:
-        t, x = float(t), float(x)
-        if not math.isfinite(t) or not math.isfinite(x) or t < 0 or not 0 <= x <= 1:
-            raise ValueError("keyframes need finite t >= 0 and x in 0..1")
-        points[t] = x * output_width - out_w / 2
-    return path_expression(sorted(points.items()), max_x)
+    for key in keyframes or []:
+        if not isinstance(key, (list, tuple)) or len(key) not in (2, 4):
+            raise ValueError("crop keyframes need [t,x] or [t,x,y,scale]")
+        if any(isinstance(v, bool) or not isinstance(v, (float, int)) or not math.isfinite(v) for v in key):
+            raise ValueError("crop keyframes need finite numbers")
+        t, x = key[:2]
+        if t < 0 or not 0 <= x <= 1 or len(key) == 4 and (not 0 <= key[2] <= 1 or not 1 <= key[3] <= 4):
+            raise ValueError("crop keyframes need t >= 0, x/y 0..1 and scale 1..4")
+        points[t] = list(key)
+    return [points[t] for t in sorted(points)]
+
+
+def crop_at(keyframes, t, y=.5, zoom=1.):
+    points = [key if len(key) == 4 else [*key, y, zoom] for key in crop_keyframes(keyframes)]
+    if not points:
+        return [.5, y, zoom]
+    if t <= points[0][0]:
+        return points[0][1:]
+    for a, b in zip(points, points[1:]):
+        if t <= b[0]:
+            f = (t - a[0]) / (b[0] - a[0])
+            return [a[i] + (b[i] - a[i]) * f for i in (1, 2, 3)]
+    return points[-1][1:]
+
+
+def crop_value_expression(keyframes, axis, y=.5, zoom=1.):
+    points = [key if len(key) == 4 else [*key, y, zoom] for key in crop_keyframes(keyframes)]
+    if not points:
+        return repr(float((.5, y, zoom)[axis - 1]))
+    terms = [repr(float(points[0][axis]))]
+    for a, b in zip(points, points[1:]):
+        if a[axis] != b[axis]:
+            terms.append(f"({b[axis] - a[axis]!r})*clip((t-{a[0]!r})/{b[0] - a[0]!r},0,1)")
+    return "+".join(terms)
 
 
 def crop_expression(video: Path, info: VideoInfo, start: float, duration: float,
