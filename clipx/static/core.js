@@ -2,13 +2,236 @@
 // clipx UI core: API, view context (cleanup), jobs poller, config.
 
 const $ = (selector, root = document) => root.querySelector(selector);
-const KIND = { import: "Import", analyze: "Analyze", track: "Face track", translate: "Translate", render: "Render", model: "Model download" };
+function parseTags(value) {
+  const tags = [];
+  for (const token of value.split(/[,\s]+/u)) {
+    const tag = token.replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, "");
+    if (tag && !tags.some((t) => t.toLowerCase() === tag.toLowerCase())) tags.push(tag);
+  }
+  if (value.trim() && !tags.length) throw new Error("Isi minimal satu tagar.");
+  return tags.slice(0, 5);
+}
+function postFields(ctx, box, data = {}) {
+  const tags = el("input", { class: "input", type: "text", value: (data.post_tags || []).join(", "), "aria-label": "Tagar (opsional, maksimal 5)", placeholder: "gta6, gta5, gameplaygta6" });
+  const source = el("textarea", { class: "input", rows: 3, maxLength: 2200, value: Array.isArray(data.post_source) ? data.post_source.join("\n") : data.post_source || "", "aria-label": "Tautan sumber (satu per baris)", placeholder: "https://www.youtube.com/@channel\nhttps://www.tiktok.com/@channel" });
+  const hint = el("span", { class: "hint", "aria-live": "polite" });
+  const read = () => {
+    const post_tags = parseTags(tags.value), post_source = [];
+    for (const [index, line] of source.value.split(/\r?\n/).entries()) {
+      const value = line.trim();
+      if (!value) continue;
+      let url;
+      const error = "Baris sumber " + (index + 1) + ": tautan harus berupa URL http(s).";
+      try { url = new URL(value); } catch { throw new Error(error); }
+      if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password || /\s/.test(value)) throw new Error(error);
+      if (!post_source.includes(value)) post_source.push(value);
+    }
+    if (post_source.length > 5) throw new Error("Tautan sumber maksimal 5.");
+    return { post_tags, post_source };
+  };
+  const preview = () => {
+    try { const value = read(); hint.textContent = (value.post_tags.length ? value.post_tags.map((tag) => "#" + tag).join(" ") + ". " : "") + "Hanya 5 tagar pertama yang dipakai."; hint.className = "hint"; tags.setCustomValidity(""); source.setCustomValidity(""); }
+    catch (error) { hint.textContent = error.message; hint.className = "msg bad"; }
+  };
+  for (const input of [tags, source]) ctx.on(input, "input", preview);
+  box.append(el("div", { class: "field" }, el("label", {}, "Tagar (opsional, maksimal 5)", tags), hint),
+    el("div", { class: "field" }, el("label", {}, "Tautan sumber (satu per baris)", source), el("span", { class: "hint", text: "Opsional. Maksimal 5 tautan, urutan tetap." })));
+  preview();
+  return { read, tags, source };
+}
+// Clip text helpers: advisory only, never part of save validation.
+function titleIssues(title, hook = "") {
+  title = String(title || "").trim();
+  const issues = [], tokens = (text) => new Set(String(text || "").toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+  if (!title) issues.push("Title is empty.");
+  if ([...title].length > 60) issues.push("Longer than 60 characters; may be cut off.");
+  const words = tokens(title), hookWords = tokens(hook), union = new Set([...words, ...hookWords]);
+  if (union.size && [...words].filter((word) => hookWords.has(word)).length / union.size > 0.6) issues.push("Title repeats the hook.");
+  const letters = title.match(/\p{L}/gu) || [];
+  if (letters.length && letters.filter((letter) => letter === letter.toUpperCase() && letter !== letter.toLowerCase()).length > letters.length / 2) issues.push("More than half the letters are ALL CAPS.");
+  return issues;
+}
+function drawTitleIssues(node, title, hook) {
+  const issues = titleIssues(title, hook);
+  node.textContent = issues.join(" ");
+  node.hidden = !issues.length;
+}
+function drawHookScore(node, clip) {
+  const score = clip.hook_score;
+  node.hidden = !score || !Number.isInteger(score.verdict) || score.verdict < 0 || score.verdict > 100;
+  node.className = "badge hook-score" + (score?.band === "WEAK" ? " warn" : score?.band === "STRONG" ? " ok" : "");
+  node.textContent = node.hidden ? "" : "Hook " + score.verdict;
+  node.title = node.hidden ? "" : "Hook text score: " + score.verdict + "/100" + (score.tip ? ". " + score.tip : "");
+  node.setAttribute("aria-label", node.title);
+}
+// End clip text helpers.
+function ask({ title, text = "", input = false, value = "", ok = "OK", danger = false, signal }) {
+  if (signal?.aborted) return Promise.resolve(null);
+  const opener = document.activeElement;
+  const field = input ? el("input", { class: "input", type: "text", value, "aria-label": title, autofocus: true }) : null;
+  const cancel = el("button", { class: "btn", type: "button", text: "Batal" });
+  const accept = el("button", { class: "btn " + (danger ? "danger" : "primary"), type: "submit", text: ok });
+  const form = el("form", { method: "dialog", class: "xd-in" },
+    el("header", { class: "xd-head" }, el("h2", { id: "ask-title", text: title })),
+    el("div", { class: "ask-body" }, ...(text ? [el("p", { id: "ask-text", text })] : []), ...(field ? [field] : [])),
+    el("footer", { class: "xd-foot" }, cancel, accept));
+  const dialog = el("dialog", { class: "xd ask", "aria-labelledby": "ask-title", ...(text ? { "aria-describedby": "ask-text" } : {}) }, form);
+  return new Promise((resolve) => {
+    let result = null;
+    const abort = () => dialog.close();
+    signal?.addEventListener("abort", abort, { once: true });
+    cancel.addEventListener("click", () => dialog.close());
+    form.addEventListener("submit", (event) => { event.preventDefault(); result = field ? field.value : true; dialog.close(); });
+    form.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); form.requestSubmit(); } });
+    dialog.addEventListener("close", () => { signal?.removeEventListener("abort", abort); dialog.remove(); if (opener?.isConnected) opener.focus({ preventScroll: true }); resolve(result); }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+    (field || cancel).focus();
+    if (field) field.select();
+  });
+}
+const KIND = { template: "Terapkan template", import: "Ambil video", analyze: "Cari momen", typos: "Perbaiki ejaan", track: "Lacak wajah", cutout: "Hapus latar", "fill-subtitles": "Lengkapi caption", translate: "Terjemahkan", speakers: "Pisah pembicara", render: "Export", model: "Unduh model", update: "Pembaruan aplikasi" };
 const DEFAULT_STYLE = {
   font: "Arial Black", size: 88, color: "#FFFFFF", active_color: "#FFD700", outline_color: "#101418",
-  outline: 7, shadow: 2, bold: true, uppercase: false, x: 0.5, position: 0.78, max_words: 3, animation: "pop", words: {},
+  outline: 7, shadow: 2, bold: true, case: "as", x: 0.5, position: 0.78, max_words: 1, animation: "pop", words: {},
+  active_mode: "color", fill: true, shadow_blur: 0, font_fallbacks: [],
 };
 const OUT_SIZE = { "9:16": [1080, 1920], "1:1": [1080, 1080], "16:9": [1920, 1080] };
 const outSize = (fmt) => OUT_SIZE[fmt] || [1080, 1920];
+
+// <preset-pure>
+const STYLE_PRESETS = {
+  caption: [
+    { id: "clean", name: "Clean", patch: { font: "Arial", size: 62, bold: false, color: "#FFFFFF", active_color: "#FFFFFF", outline: 0, shadow: 2, shadow_blur: 1, max_words: 6, animation: "none" } },
+    { id: "bold", name: "Bold", patch: { font: "Arial Black", size: 92, bold: true, outline: 7, max_words: 3, animation: "none" } },
+    { id: "highlight", name: "Highlight", patch: { font: "Arial", size: 80, bold: true, color: "#FFFFFF", active_color: "#237A57", active_mode: "box", outline: 0, shadow: 0, max_words: 4, animation: "none" } },
+    { id: "karaoke", name: "Karaoke", patch: { font: "Arial Black", size: 84, active_color: "#FFD166", outline: 4, max_words: 4, animation: "none" } },
+    { id: "typewriter", name: "Typewriter", patch: { font: "Consolas", size: 66, bold: false, active_mode: "none", outline: 2, shadow: 0, max_words: 4, animation: "typewriter" } },
+    { id: "serif", name: "Serif", patch: { font: "Georgia", size: 60, bold: false, active_mode: "none", outline: 0, shadow: 2, max_words: 5, animation: "none" } },
+    { id: "handwritten", name: "Handwritten", patch: { font: "Ink Free", font_fallbacks: ["Ink Free", "Segoe Script", "Segoe Print", "Bradley Hand ITC"], size: 82, bold: false, active_mode: "none", outline: 2, shadow: 1, max_words: 4, animation: "none" } },
+    { id: "neon", name: "Neon", patch: { font: "Arial", size: 94, bold: true, active_mode: "none", fill: false, outline_color: "#64F5CF", outline: 2, shadow: 0, max_words: 3, animation: "none" } },
+    { id: "glow", name: "Pijar", patch: { font: "Arial", size: 84, bold: true, color: "#FFFFFF", active_color: "#F5C451", outline_color: "#196080", outline: 2, shadow: 4, shadow_blur: 8, max_words: 3, animation: "none" } },
+    { id: "comic", name: "Komik", patch: { font: "Arial", size: 92, bold: true, color: "#F5C451", active_color: "#FFFFFF", outline_color: "#0B0C0E", outline: 6, shadow: 3, max_words: 3, animation: "pop" } },
+  ],
+  hook: [
+    { id: "slam", name: "Slam", patch: { animation: "slam", duration: 3.25, shape: "outline", font: "Arial", color: "#FFD166", box: "#100F0E", size: 100, y: .5 } },
+    { id: "sticker", name: "Sticker", patch: { shape: "sticker", color: "#161616", box: "#FFFFFF", size: 88, padding: .18, radius: .08, tilt: -3 } },
+    { id: "banner", name: "Banner", patch: { shape: "banner", color: "#FFFFFF", box: "#193C34", size: 78, padding: .22, y: .1 } },
+    { id: "bubble", name: "Bubble", patch: { shape: "bubble", color: "#161616", box: "#FFFFFF", size: 78, padding: .22, radius: .35 } },
+    { id: "big", name: "Big type", patch: { shape: "none", color: "#FFFFFF", size: 160, letter_spacing: 0 } },
+    { id: "marker", name: "Marker", patch: { shape: "marker", color: "#FFFFFF", box: "#287C61", size: 96, padding: .05 } },
+    { id: "pill", name: "Pill", patch: { shape: "pill", color: "#151515", box: "#FFD166", size: 54, padding: .3, radius: 1 } },
+  ],
+};
+function presetPatch(kind, preset, fonts = null) {
+  const item = typeof preset === "string" ? STYLE_PRESETS[kind]?.find((p) => p.id === preset) : preset;
+  if (!item) throw new Error("Unknown style preset");
+  const reset = kind === "caption" ? { color: "#FFFFFF", active_color: "#FFFFFF", active_mode: "color", fill: true, bold: true, outline_color: "#101418", shadow: 2, shadow_blur: 0, case: "as", font_fallbacks: [item.patch.font] }
+    : { font: "Arial", animation: "none", box: "#000000", box_opacity: 1, radius: 0, tilt: 0, padding: 0, line_spacing: 0, letter_spacing: 0, align: "center" };
+  const patch = { ...reset, ...item.patch };
+  if (patch.font_fallbacks && fonts) {
+    const resolved = patch.font_fallbacks.find((f) => fonts.some((name) => name.toLowerCase() === f.toLowerCase()));
+    if (resolved) patch.font = resolved;
+    else if (item.id === "handwritten") throw new Error("No handwritten font installed");
+  }
+  return patch;
+}
+function applyPreset(kind, style, preset, fonts = null) { return { ...style, ...presetPatch(kind, preset, fonts) }; }
+function validatePresetStyle(kind, style) {
+  const color = (v) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
+  const number = (v, a, b) => typeof v === "number" && Number.isFinite(v) && v >= a && v <= b;
+  const font = (v) => typeof v === "string" && !!v.trim() && v.length <= 80 && !/[,\r\n\\{}]/.test(v);
+  if (!font(style.font) || !color(style.color)) return false;
+  if (kind === "hook") return ["box", "block", "outline", "none", "sticker", "banner", "bubble", "marker", "pill"].includes(style.shape)
+    && ["none", "slam", "bounce"].includes(style.animation ?? "none") && color(style.box) && number(style.size, 20, 200) && number(style.tilt ?? 0, -15, 15) && number(style.radius, 0, 1) && number(style.padding, 0, .5);
+  return color(style.active_color) && color(style.outline_color) && number(style.size, 1, 500)
+    && number(style.outline, 0, 50) && number(style.shadow, 0, 50) && number(style.shadow_blur ?? 0, 0, 10)
+    && ["none", "color", "box"].includes(style.active_mode ?? "color") && typeof (style.fill ?? true) === "boolean"
+    && ["none", "pop", "bounce", "fade", "rise", "zoom", "type", "typewriter"].includes(style.animation)
+    && number(style.max_words, 1, 6) && (!style.font_fallbacks || Array.isArray(style.font_fallbacks) && style.font_fallbacks.length <= 8 && style.font_fallbacks.every(font));
+}
+function captionWordPreview(style, override = {}, active = false, scale = 1) {
+  const mode = style.active_mode ?? "color", box = active && mode === "box", fill = style.fill !== false;
+  const size = style.size * scale * (override.size ?? 1);
+  return { color: fill ? override.color || (active && mode === "color" ? style.active_color : style.color) : "transparent",
+    fontWeight: (override.bold ?? style.bold) ? "900" : "400",
+    webkitTextStroke: style.outline * scale * 2 + "px " + style.outline_color,
+    textShadow: style.shadow ? style.shadow * scale + "px " + style.shadow * scale + "px " + (style.shadow_blur || 0) * scale + "px rgba(0,0,0,.37)" : "none",
+    background: box ? style.active_color : "transparent", boxShadow: box ? "0 0 0 " + size * .09 + "px " + style.active_color : "none" };
+}
+function typewriterText(text, elapsed, duration) {
+  const chars = Array.from(text), count = Math.max(1, Math.min(chars.length, Math.floor(Math.max(0, elapsed) / Math.max(.001, duration) * chars.length) + 1));
+  return chars.slice(0, count).join("");
+}
+function captionFont(style, fonts) {
+  return [style.font, ...(style.font_fallbacks || [])].find((font) => fonts.some((name) => name.toLowerCase() === font.toLowerCase())) || style.font;
+}
+function hookSlamFrame(t, duration = 3.25, out = {}) {
+  const enter = Math.min(.35, duration / 2), fade = Math.max(enter, duration - .5);
+  const motion = t >= enter ? 0 : 2 ** (-10 * Math.max(0, t) / enter);
+  out.scale = 1 + .8 * motion;
+  out.alpha = Math.max(0, Math.min(1, (duration - t) / Math.max(.001, duration - fade)));
+  out.motion = t < enter ? motion : 1 - out.alpha;
+  return out;
+}
+// </preset-pure>
+
+function presetPicker(kind, onPick, ctx = null) {
+  const { root, els } = template("t-preset-picker");
+  root.setAttribute("aria-label", kind === "caption" ? "Gaya caption" : "Gaya hook");
+  const fonts = CONFIG.fonts || [], buttons = [];
+  for (const preset of STYLE_PRESETS[kind]) {
+    let patch;
+    try { patch = presetPatch(kind, preset, fonts); } catch { continue; }
+    const button = el("button", { class: "preset-tile", type: "button", "aria-pressed": "false", "data-preset": preset.id });
+    const sample = el("span", { class: "preset-sample", "aria-hidden": "true" });
+    const s = { ...(kind === "caption" ? DEFAULT_STYLE : HOOK_DEFAULT), ...patch };
+    if (kind === "caption") {
+      sample.style.fontFamily = '"' + s.font + '"';
+      const baseSize = Math.min(13.5, Math.max(11, s.size * .125));
+      sample.style.fontSize = baseSize + "px";
+      ["Momen", "paling", "seru"].slice(0, Math.min(s.max_words, 3)).forEach((text, i) => sample.append(el("span", { class: "preset-word", text: text, style: "" })));
+      [...sample.children].forEach((node, i) => Object.assign(node.style, captionWordPreview(s, {}, i === 1, .125)));
+      button._paintPreset = () => {
+        if (!sample.clientWidth) return;
+        sample.style.fontSize = baseSize + "px";
+        const maxW = sample.clientWidth - 12;
+        if (maxW > 0 && sample.scrollWidth > maxW) {
+          sample.style.fontSize = Math.max(9, Math.floor(baseSize * (maxW / sample.scrollWidth) * 10) / 10) + "px";
+        }
+      };
+    } else {
+      const stage = el("span", { class: "preset-hook-stage" }), node = el("span", { class: "hook" });
+      stage.append(node); sample.append(stage);
+      // Paint only after layout gives the preview stage a real width.
+      button._paintPreset = () => {
+        if (!stage.clientWidth) return;
+        paintHook(node, { ...s, y: .5 }, "Jangan lewatkan", Math.min(.105, Math.max(.07, stage.clientWidth / 1200)));
+      };
+    }
+    const labels = { clean: "Bersih", bold: "Tebal", highlight: "Kotak", typewriter: "Mesin ketik", serif: "Serif", handwritten: "Tulisan tangan", neon: "Neon", glow: "Pijar", comic: "Komik", slam: "Hentak", sticker: "Stiker", banner: "Banner", bubble: "Balon", big: "Teks besar", marker: "Stabilo", pill: "Kapsul" };
+    button.append(sample, el("span", { class: "preset-name", text: labels[preset.id] || preset.name }));
+    const pick = () => { onPick(presetPatch(kind, preset, fonts), preset); };
+    if (ctx) ctx.on(button, "click", pick); else button.addEventListener("click", pick);
+    buttons.push(button); els.tiles.append(button);
+  }
+  if (typeof ResizeObserver !== "undefined") {
+    const observer = new ResizeObserver(() => {
+      if (els.tiles.clientWidth > 0) for (const button of buttons) button._paintPreset?.();
+    });
+    observer.observe(els.tiles);
+    if (ctx) ctx.defer(() => observer.disconnect());
+  }
+  const refresh = (style, disabled = false) => {
+    for (const button of buttons) {
+      const patch = presetPatch(kind, button.dataset.preset, fonts);
+      const equal = Object.entries(patch).every(([key, value]) => JSON.stringify(style[key] ?? (kind === "caption" ? DEFAULT_STYLE[key] : HOOK_DEFAULT[key])) === JSON.stringify(value));
+      button.setAttribute("aria-pressed", String(equal)); button.disabled = disabled;
+      button._paintPreset?.();
+    }
+  };
+  return { root, refresh };
+}
 
 // Mirrors reframe._branding_graph: width min(W,H)*scale, fit inside the frame, left=(W-w)*x, top=(H-h)*y.
 function wmBox(W, H, wm, aspect) {
@@ -215,7 +438,7 @@ function numScrub(ctx, range, opts = {}) {
   const step = Number(range.step) || 1;
   const digits = opts.digits ?? Math.max(0, Math.min(3, -Math.floor(Math.log10(step * scale) + 1e-9)));
   const input = el("input", { class: "num", type: "text", inputMode: "decimal", spellcheck: false, autocomplete: "off",
-    "aria-label": (range.getAttribute("aria-label") || (range.labels && range.labels[0] ? range.labels[0].textContent.trim() : "Value")) + (unit ? " (" + unit.trim() + ")" : "") });
+    "aria-label": (range.getAttribute("aria-label") || (range.labels && range.labels[0] ? range.labels[0].textContent.trim() : "Nilai")) + (unit ? " (" + unit.trim() + ")" : "") });
   const wrap = el("span", { class: "num-wrap" }, input, unit ? el("span", { class: "num-u", text: unit }) : "");
   const row = el("span", { class: "rng" });
   range.replaceWith(row);
@@ -303,9 +526,23 @@ function scrubAll(ctx, root, units = {}) {
   });
 }
 
-// Hook overlay. Mirrors captions.write_ass Hook style: font size*H/1920, bold, centred on (W/2, y*H), wrap inside 7% side margins,
-// box = BorderStyle 3 (padding = size*0.08), outline = black stroke size*0.08, none = 2px shadow in box colour.
-const HOOK_DEFAULT = { enabled: false, duration: 3, font: "Arial", size: 84, color: "#FFFFFF", box: "#000000", box_opacity: 0.75, shape: "box", y: 0.22 };
+// Hook layout mirrors captions._hook_layout: explicit lines, disjoint boxes, 7% side margins.
+const HOOK_DEFAULT = { enabled: false, duration: 3, font: "Arial", size: 84, color: "#FFFFFF", box: "#000000", box_opacity: 0.75, shape: "box", y: 0.22, line_spacing: 0, letter_spacing: 0, padding: 0.08, align: "center", radius: 0, tilt: 0, animation: "none" };
+function hookShapeGeometry(boxes, shape, width, size, radius = 0) {
+  let result = boxes.map((b) => [...b]), tail = null;
+  if (["block", "sticker", "banner", "bubble", "pill"].includes(shape) && boxes.length) {
+    const a = Math.min(...boxes.map((b) => b[0])), b = Math.min(...boxes.map((b) => b[1]));
+    const c = Math.max(...boxes.map((b) => b[0] + b[2])), d = Math.max(...boxes.map((b) => b[1] + b[3]));
+    result = [[a, b, c - a, d - b]];
+  }
+  if (shape === "banner" && result.length) result[0] = [0, result[0][1], width, result[0][3]];
+  if (shape === "marker") result = result.map(([a, b, c, d]) => [a, b + d - size * .23, c, size * .23]);
+  if (shape === "bubble" && result.length) {
+    const [a, b, w, h] = result[0], t = Math.min(w * .15, size * .35), x = a + w * .22;
+    tail = [[x, b + h - 1], [x, b + h + t], [x + t, b + h - 1]];
+  }
+  return { boxes: result.map(([x, y, w, h]) => ({ x, y, w, h, r: Math.min(w, h) / 2 * radius })), tail };
+}
 function rgba(hex, alpha) {
   const n = parseInt(String(hex).slice(1), 16) || 0;
   return "rgba(" + (n >> 16) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + alpha + ")";
@@ -313,35 +550,107 @@ function rgba(hex, alpha) {
 // libass Fontsize = ascent + descent; CSS font-size = em. k converts one to the other, cached per font.
 const fontK = new Map();
 let fontCanvas = null;
-function fontScale(font) {
-  if (fontK.has(font)) return fontK.get(font);
+function fontScale(font, bold = false) {
+  const key = (bold ? "bold " : "") + font;
+  if (fontK.has(key)) return fontK.get(key);
   let k = 1;
   try {
     fontCanvas = fontCanvas || document.createElement("canvas").getContext("2d");
-    fontCanvas.font = '100px "' + font + '"';
+    fontCanvas.font = (bold ? "bold " : "") + '100px "' + font + '"';
     const m = fontCanvas.measureText("H");
     const h = m.fontBoundingBoxAscent + m.fontBoundingBoxDescent;
     if (h > 0) k = 100 / h;
   } catch {}
   // Only cache once the face is loaded, or a fallback font's metrics would stick.
-  if (!document.fonts || document.fonts.check('100px "' + font + '"')) fontK.set(font, k);
+  if (!document.fonts || document.fonts.check((bold ? "bold " : "") + '100px "' + font + '"')) fontK.set(key, k);
   return k;
 }
 // px = preview px per 1920-base px (frameH / 1920).
 function paintHook(node, hook, text, px) {
   const s = { ...HOOK_DEFAULT, ...hook };
   const size = s.size * px, o = size * 0.08, back = rgba(s.box, s.box_opacity);
-  const span = node.firstElementChild || node.appendChild(document.createElement("span"));
-  span.textContent = text;
+  const boxed = ["box", "block", "sticker", "banner", "bubble", "marker", "pill"].includes(s.shape), pad = boxed ? size * s.padding : 0;
+  const fontSize = size * fontScale(s.font, true), spacing = s.letter_spacing * px;
+  // Measure and paint with one font stack/context. DOM font fallback/synthesis cannot diverge.
+  const font = 'bold ' + fontSize + 'px "' + s.font + '", "Arial Black", sans-serif';
+  fontCanvas = fontCanvas || document.createElement("canvas").getContext("2d");
+  Object.assign(fontCanvas, { font, textAlign: "left", textBaseline: "alphabetic", letterSpacing: "0px" });
+  const metrics = (value) => {
+    const m = fontCanvas.measureText(value), extra = Math.max(0, Array.from(value).length - 1) * spacing;
+    const left = Math.min(0, -(m.actualBoundingBoxLeft || 0)), right = Math.max(m.width, m.actualBoundingBoxRight || 0) + extra;
+    return { left, width: right - left, ascent: m.actualBoundingBoxAscent || 0, descent: m.actualBoundingBoxDescent || 0 };
+  };
+  const measure = (value) => metrics(value).width;
+  const width = Math.max(1, node.parentElement.clientWidth * 0.86 - 2 * pad), lines = [];
+  for (const paragraph of String(text).replace(/\r\n?/g, "\n").split("\n")) {
+    let line = "";
+    const clean = paragraph.replace(/\\/g, "").replace(/\{/g, "(").replace(/\}/g, ")");
+    for (const word of clean.trim().split(/\s+/).filter(Boolean)) {
+      if (line && measure(line + " " + word) > width) { lines.push(line); line = ""; }
+      for (const char of (line ? " " : "") + word) {
+        if (line && measure(line + char) > width) { lines.push(line.trimEnd()); line = ""; }
+        line += char;
+      }
+    }
+    lines.push(line.trim());
+  }
+  const measured = lines.map(metrics), blockWidth = Math.max(...measured.map((m) => m.width));
+  const fm = fontCanvas.measureText("Hg"), ascent = fm.fontBoundingBoxAscent || size * .8;
+  const descent = fm.fontBoundingBoxDescent || size * .2, base = (size - ascent - descent) / 2 + ascent;
+  const overTop = Math.max(0, ...measured.map((m) => m.ascent - base));
+  const overBottom = Math.max(0, ...measured.map((m) => base + m.descent - size));
+  const lineHeight = size + overTop + overBottom, pitch = lineHeight + 2 * pad + s.line_spacing * px;
+  const height = lineHeight + (lines.length - 1) * pitch + 2 * pad, widthPx = s.shape === "banner" ? node.parentElement.clientWidth : blockWidth + 2 * pad;
+  const canvas = node.firstElementChild?.tagName === "CANVAS" ? node.firstElementChild : document.createElement("canvas");
+  const ratio = globalThis.devicePixelRatio || 1;
+  const slam = s.animation === "slam";
+  const bleed = slam ? o + 12 * px : s.shape === "outline" ? o : s.shape === "none" ? 2 * px : s.shape === "bubble" ? size * .35 : 0;
+  canvas.width = Math.max(1, Math.ceil((widthPx + 2 * bleed) * ratio));
+  canvas.height = Math.max(1, Math.ceil((height + 2 * bleed) * ratio));
+  Object.assign(canvas.style, { display: "block", width: widthPx + 2 * bleed + "px", height: height + 2 * bleed + "px", margin: -bleed + "px", pointerEvents: "none" });
+  const context = canvas.getContext("2d");
+  context.scale(ratio, ratio);
+  context.translate(bleed, bleed);
+  Object.assign(context, { font, textAlign: "left", textBaseline: "alphabetic", letterSpacing: spacing + "px" });
+  const offset = s.shape === "banner" ? (widthPx - blockWidth - 2 * pad) / 2 : 0;
+  const positions = measured.map((m, i) => ({ x: offset + pad + (s.align === "left" ? 0 : s.align === "right" ? blockWidth - m.width : (blockWidth - m.width) / 2), y: pad + i * pitch }));
+  if (boxed) {
+    context.fillStyle = back;
+    context.beginPath();
+    const geometry = hookShapeGeometry(positions.map((p, i) => [p.x - pad, p.y - pad, measured[i].width + 2 * pad, lineHeight + 2 * pad]), s.shape, widthPx, size, s.radius);
+    for (const { x, y, w, h, r } of geometry.boxes) context.roundRect(x, y, w, h, r);
+    if (geometry.tail) { context.moveTo(...geometry.tail[0]); geometry.tail.slice(1).forEach((p) => context.lineTo(...p)); context.closePath(); }
+    context.fill();
+  }
+  context.fillStyle = s.color;
+  if (s.shape === "outline") { context.strokeStyle = slam ? "#100f0e" : "#000"; context.lineWidth = 2 * o; context.lineJoin = "round"; }
+  if (slam) { context.shadowColor = "#ff9933"; context.shadowOffsetX = 2 * px; context.shadowOffsetY = 3 * px; context.shadowBlur = 4 * px; }
+  if (s.shape === "none") { context.shadowColor = back; context.shadowOffsetX = 2 * px; context.shadowOffsetY = 2 * px; }
+  lines.forEach((line, i) => {
+    const x = positions[i].x - measured[i].left, y = positions[i].y + overTop + base;
+    if (s.shape === "outline") context.strokeText(line, x, y);
+    context.fillText(line, x, y);
+  });
   node.style.top = s.y * 100 + "%";
-  node.style.fontFamily = '"' + s.font + '", "Arial Black", sans-serif';
-  node.style.fontSize = size * fontScale(s.font) + "px";
-  node.style.maxWidth = s.shape === "box" ? "calc(86% + " + 2 * o + "px)" : "";
-  node.style.color = s.color;
-  span.style.background = s.shape === "box" ? back : "none";
-  span.style.padding = s.shape === "box" ? o + "px" : "0";
-  span.style.webkitTextStroke = s.shape === "outline" ? 2 * o + "px #000" : "0";
-  span.style.textShadow = s.shape === "none" ? 2 * px + "px " + 2 * px + "px 0 " + back : "none";
+  node.style.maxWidth = "none";
+  node.style.width = widthPx + "px";
+  node.style.display = "block";
+  node.style.padding = "0";
+  node.style.background = "none";
+  node.style.transform = "translate(-50%,-50%)" + (s.tilt ? " rotate(" + -s.tilt + "deg)" : "");
+  node.replaceChildren(canvas);
+  node._slam = slam ? { state: {}, px, duration: s.duration } : null;
+  canvas.className = s.animation === "bounce" ? "a-bounce" : "";
+  canvas.style.transform = ""; canvas.style.filter = ""; canvas.style.opacity = "";
+}
+
+function animateHook(node, elapsed) {
+  const cached = node._slam;
+  if (!cached) return;
+  const state = hookSlamFrame(elapsed, cached.duration, cached.state), canvas = node.firstElementChild;
+  canvas.style.transform = "scale(" + state.scale + "," + (state.scale + .45 * state.motion) + ")";
+  canvas.style.opacity = state.alpha;
+  canvas.style.filter = "blur(" + 8 * cached.px * state.motion + "px) drop-shadow(0 " + -12 * cached.px * state.motion + "px rgba(255,209,102,.18)) drop-shadow(0 " + 12 * cached.px * state.motion + "px rgba(255,209,102,.18))";
 }
 
 // 429 = backend already running its max of hook requests.
@@ -403,12 +712,16 @@ function context() {
 // Keyed debounce. flush() runs pending saves now (used on teardown so edits are never dropped).
 function debouncer(ms = 400) {
   const pending = new Map();
+  const active = new Set();
   const run = (key) => {
     const item = pending.get(key);
     if (!item) return undefined;
     clearTimeout(item.timer);
     pending.delete(key);
-    return item.fn();
+    const task = Promise.resolve(item.fn());
+    active.add(task);
+    task.then(() => active.delete(task), () => active.delete(task));
+    return task;
   };
   return {
     call(key, fn) {
@@ -416,7 +729,8 @@ function debouncer(ms = 400) {
       if (item) clearTimeout(item.timer);
       pending.set(key, { fn, timer: setTimeout(() => run(key), ms) });
     },
-    flush() { return Promise.all([...pending.keys()].map(run)); },
+    flush() { return Promise.all([...active, ...[...pending.keys()].map(run)]); },
+    cancel() { for (const item of pending.values()) clearTimeout(item.timer); pending.clear(); },
   };
 }
 
@@ -437,7 +751,7 @@ function killMedia(root) {
 
 function say(el, ok, text) {
   el.className = "msg" + (ok === true ? " ok" : ok === false ? " bad" : "");
-  el.textContent = text || "";
+  el.textContent = ({ "Saving...": "Menyimpan...", "Saved.": "Tersimpan." })[text] || text || "";
 }
 
 // Clipboard API first; pywebview/older engines may refuse it, so fall back to a hidden textarea + execCommand.
@@ -460,6 +774,22 @@ function clock(seconds, precise = false) {
   const secs = precise ? rest.toFixed(1).padStart(4, "0") : String(Math.floor(rest)).padStart(2, "0");
   return minutes + ":" + secs;
 }
+
+// <gallery-pure>
+function galleryQuery({ q = "", range = "all", sort = "newest", offset = 0, limit = 48 } = {}) {
+  return new URLSearchParams({ q: String(q).trim().slice(0, 500),
+    range: ["all", "today", "week"].includes(range) ? range : "all",
+    sort: ["newest", "score", "duration"].includes(sort) ? sort : "newest",
+    offset: Math.max(0, Math.floor(Number(offset) || 0)), limit: Math.max(1, Math.min(200, Math.floor(Number(limit) || 48))) }).toString();
+}
+function galleryModel(item) {
+  return { ...item, title: item.title || "Deleted clip", missing: !item.exists,
+    editUrl: item.editable ? "#/p/" + item.project_id + "/edit/" + item.clip_id : "",
+    durationLabel: clock(item.duration), scoreLabel: "Score " + (Number(item.score) || 0),
+    formatLabel: [item.format, item.variant, item.lang || "original"].filter(Boolean).join(" \u00b7 "),
+    dateLabel: Number.isFinite(Date.parse(item.created)) ? new Date(item.created).toLocaleDateString() : "Unknown date" };
+}
+// </gallery-pure>
 
 function parseTime(text) {
   const value = String(text).trim();
@@ -497,10 +827,30 @@ window.addEventListener("drop", (event) => event.preventDefault());
 
 // config
 let CONFIG = { formats: ["9:16", "1:1", "16:9"], fonts: [], desktop: false, providers: {}, llm_ready: false };
+// <keyboard-pure>
+const COMBO_PATTERN = /^(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Space|Delete|Backspace|Home|End|PageUp|PageDown|Insert|Comma|Period|Slash|Backslash|Semicolon|Quote|BracketLeft|BracketRight|Minus|Equal|Backquote)$/;
+function parseCombo(combo) { return typeof combo === "string" && combo.length <= 40 && COMBO_PATTERN.test(combo) ? combo.split("+") : null; }
+function eventCombo(event) {
+  if (event.isComposing || event.key === "Dead" || event.key === "Unidentified" || event.getModifierState?.("AltGraph") || event.ctrlKey && event.metaKey) return "";
+  const punctuation = { ",": "Comma", ".": "Period", "/": "Slash", "\\": "Backslash", ";": "Semicolon", "'": "Quote", "[": "BracketLeft", "]": "BracketRight", "-": "Minus", "=": "Equal", "`": "Backquote", " ": "Space" };
+  const symbol = event.shiftKey && (/^Digit[0-9]$/.test(event.code || "") ? event.code.slice(5) : /^(Comma|Period|Slash|Backslash|Semicolon|Quote|BracketLeft|BracketRight|Minus|Equal|Backquote)$/.test(event.code || "") ? event.code : "");
+  const key = symbol || (/^[a-z0-9]$/i.test(event.key) ? event.key.toUpperCase() : punctuation[event.key] || event.key);
+  const combo = (event.ctrlKey || event.metaKey ? "Ctrl+" : "") + (event.altKey ? "Alt+" : "") + (event.shiftKey ? "Shift+" : "") + key;
+  return parseCombo(combo) ? combo : "";
+}
+function bindingsFor(action, overrides = CONFIG.keybindings || {}) {
+  return Object.hasOwn(overrides, action) ? (overrides[action] ? [overrides[action]] : []) : CONFIG.shortcuts?.[action]?.default || [];
+}
+function matches(event, action) { const combo = eventCombo(event); return !!combo && bindingsFor(action).includes(combo); }
+function keyConflicts(action, combos, overrides = CONFIG.keybindings || {}) {
+  return Object.keys(CONFIG.shortcuts || {}).filter((id) => id !== action && bindingsFor(id, overrides).some((combo) => combos.includes(combo)));
+}
+function shortcutText(action) { return bindingsFor(action).join(" / ") || "Unassigned"; }
+// </keyboard-pure>
 function setConfig(config) {
   CONFIG = config;
   const chip = $("#model-chip");
-  chip.textContent = config.llm_ready ? config.provider + " / " + (config.model || "no model") : "No AI model set";
+  chip.textContent = config.llm_ready ? config.provider + " / " + (config.model || "tanpa model") : "Belum ada model AI";
   chip.classList.toggle("bad", !config.llm_ready);
 }
 const configReady = api("/api/config").then(setConfig).catch(() => {
@@ -638,9 +988,11 @@ const Header = {
   // Menu entries exist only while a view registers their command.
   draw() {
     const menus = $("#menus");
+    if (!menus) return;
     menus.querySelectorAll("[data-cmd]").forEach((node) => { node.hidden = !this.cmds[node.dataset.cmd]; });
     menus.querySelectorAll("hr[data-for]").forEach((node) => { node.hidden = !this.cmds[node.dataset.for]; });
     menus.querySelectorAll(".menu[data-for]").forEach((node) => { node.hidden = !node.querySelector("[data-cmd]:not([hidden])"); });
+    menus.querySelectorAll('[data-cmd="save"] kbd').forEach((node) => { node.textContent = shortcutText("save"); });
   },
   check(cmd, on) { const node = $("#menus [data-cmd=" + cmd + "]"); if (node) node.setAttribute("aria-checked", String(on)); },
 };
@@ -691,8 +1043,8 @@ function langPicker(ctx, source, opts = {}) {
   if (source.id) { const label = document.querySelector('label[for="' + source.id + '"]'); if (label) { label.htmlFor = uid + "-b"; } }
   btn.id = uid + "-b";
   const search = el("input", { class: "input lp-q", type: "text", placeholder: "Search languages", spellcheck: false, autocomplete: "off",
-    role: "combobox", "aria-expanded": "true", "aria-controls": uid + "-l", "aria-autocomplete": "list", "aria-label": "Search languages" });
-  const list = el("div", { class: "lp-list", role: "listbox", id: uid + "-l", "aria-label": "Languages" });
+    role: "combobox", "aria-expanded": "true", "aria-controls": uid + "-l", "aria-autocomplete": "list", "aria-label": "Cari bahasa" });
+  const list = el("div", { class: "lp-list", role: "listbox", id: uid + "-l", "aria-label": "Bahasa" });
   const pop = el("div", { class: "lp-pop", hidden: true }, search, list);
   const wrap = el("div", { class: "lp" + (opts.compact ? " compact" : "") }, btn, pop);
   source.after(wrap);
@@ -730,7 +1082,7 @@ function langPicker(ctx, source, opts = {}) {
     if (own.length) groups.push(head("In this project"), ...own.map((l) => option(l, true)));
     const rest = LANGS.filter((l) => hit(l) && !mine.includes(l.code));
     if (rest.length) groups.push(head("All languages"), ...rest.map((l) => option(l, false)));
-    if (!items.length) groups.push(el("div", { class: "lp-none", text: "No language matches" }));
+    if (!items.length) groups.push(el("div", { class: "lp-none", text: "Bahasa tidak ditemukan" }));
     list.replaceChildren(...groups);
     const sel = items.findIndex((n) => n.getAttribute("aria-selected") === "true");
     move(q ? 0 : Math.max(0, sel));
@@ -819,7 +1171,7 @@ function encoderFor(gpu, codec) {
   return isHwEnc(hw) ? { name: hw, gpu: true } : { name: CPU_ENC[codec] || codec, gpu: false };
 }
 function fontPicker(ctx, select, current) {
-  const button = el("button", { class: "btn small font-ref", type: "button", title: "Reload installed fonts", "aria-label": "Refresh font list" });
+  const button = el("button", { class: "btn small font-ref", type: "button", title: "Muat ulang font terpasang", "aria-label": "Perbarui daftar font" });
   button.innerHTML = icon("arrow-clockwise");
   const wrap = el("div", { class: "font-row" });
   if (select.parentNode) select.replaceWith(wrap);
@@ -841,3 +1193,75 @@ function fontPicker(ctx, select, current) {
   load(false);
   return wrap;
 }
+
+// Floating cursor-hover tooltip for [data-tip] icon controls (including disabled .tl-bar buttons).
+(() => {
+  if (typeof document === "undefined") return;
+  let tipEl = null, activeEl = null, showRaf = 0;
+  const ensureTip = () => {
+    if (tipEl && tipEl.isConnected) return tipEl;
+    tipEl = document.createElement("div");
+    tipEl.className = "ui-tip";
+    tipEl.setAttribute("role", "tooltip");
+    tipEl.hidden = true;
+    document.body.append(tipEl);
+    return tipEl;
+  };
+  const hideTip = () => {
+    cancelAnimationFrame(showRaf);
+    activeEl = null;
+    if (!tipEl) return;
+    tipEl.classList.remove("show");
+    tipEl.hidden = true;
+  };
+  const findTarget = (event) => {
+    const direct = event.target?.closest?.("[data-tip]");
+    if (direct && direct.dataset.tip) return direct;
+    const bar = event.target?.closest?.(".tl-bar");
+    if (!bar) return null;
+    const x = event.clientX, y = event.clientY;
+    for (const node of bar.querySelectorAll("[data-tip]")) {
+      if (!node.dataset.tip) continue;
+      const r = node.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return node;
+    }
+    return null;
+  };
+  const showTip = (node) => {
+    const raw = node.dataset.tip || "";
+    if (!raw) { hideTip(); return; }
+    const text = typeof window.tr === "function" ? window.tr(raw) : raw;
+    const tip = ensureTip();
+    const wasShown = tip.classList.contains("show") && !tip.hidden;
+    tip.textContent = text;
+    tip.hidden = false;
+    const r = node.getBoundingClientRect();
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let left = Math.round(r.left + r.width / 2 - tw / 2);
+    left = Math.max(8, Math.min(left, window.innerWidth - tw - 8));
+    let top = Math.round(r.top - th - 6);
+    if (top < 8) top = Math.round(r.bottom + 6);
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+    activeEl = node;
+    if (!wasShown) {
+      cancelAnimationFrame(showRaf);
+      showRaf = requestAnimationFrame(() => { if (activeEl === node && tipEl) tipEl.classList.add("show"); });
+    }
+  };
+  const sync = (event) => {
+    const target = findTarget(event);
+    if (!target) { if (activeEl) hideTip(); return; }
+    const raw = target.dataset.tip || "";
+    const text = typeof window.tr === "function" ? window.tr(raw) : raw;
+    if (target === activeEl && tipEl && !tipEl.hidden && tipEl.textContent === text) return;
+    showTip(target);
+  };
+  document.addEventListener("mousemove", sync, true);
+  document.addEventListener("mouseover", sync, true);
+  document.addEventListener("mouseleave", hideTip);
+  document.addEventListener("pointerdown", hideTip, true);
+  document.addEventListener("scroll", hideTip, true);
+  document.addEventListener("wheel", hideTip, { capture: true, passive: true });
+  window.addEventListener("blur", hideTip);
+})();
