@@ -71,7 +71,7 @@ window.I18N_PART.push({ dict: {
  "Otomatis unduh rilis terbaru saat notifikasi pembaruan ditemukan.": "Automatically download the latest release when an update notification is found.",
  "Cek pembaruan saat aplikasi dibuka": "Check for updates on startup",
  "Periksa rilis terbaru di GitHub secara otomatis saat memulai aplikasi.": "Check GitHub for the latest release automatically when launching the app.",
- "Sumber GitHub & Token (Repo Private)": "GitHub Source & Token (Private Repo)",
+ "Sumber GitHub & Token (Opsional)": "GitHub Source & Token (Optional)",
  "Repositori GitHub": "GitHub repository",
  "Simpan sumber": "Save source",
  "Periksa pembaruan": "Check for updates",
