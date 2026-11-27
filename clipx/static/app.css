@@ -401,7 +401,7 @@ svg.bi, .ibtn svg.bi, .icon-tabs svg.bi, .pop-list svg.bi { width: 1em; height: 
 .tl-heads .tl-rh { border-top: 0; }
 .tl-scroll { overflow-x: auto; overflow-y: hidden; min-width: 0; min-height: 0; }
 .tl-inner { position: relative; width: 100%; height: 100%; display: grid; grid-template-rows: 22px 34px 26px 26px minmax(48px, 1fr); touch-action: none; }
-.tl-ruler { position: relative; cursor: pointer; background: var(--panel); outline-offset: -2px; }
+.tl-ruler { position: relative; cursor: pointer; background: var(--panel) linear-gradient(90deg, var(--line-strong) 1px, transparent 1px) repeat-x; outline-offset: -2px; }
 .tl-tick { position: absolute; top: 0; bottom: 0; padding-left: 4px; border-left: 1px solid var(--line-strong); font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 11px; color: var(--dim); line-height: 22px; white-space: nowrap; pointer-events: none; }
 .tl-ruler .kf { top: 7px; width: 8px; height: 8px; margin-left: -4px; }
 .kf { position: absolute; top: 0; width: 10px; height: 10px; margin-left: -5px; transform: rotate(45deg); background: var(--accent); border: 1px solid var(--accent-ink); border-radius: 2px; cursor: pointer; padding: 0; z-index: 2; }
@@ -496,6 +496,22 @@ svg.bi, .ibtn svg.bi, .icon-tabs svg.bi, .pop-list svg.bi { width: 1em; height: 
 .snap.pin .edge { background: none; }
 .tp-end { justify-self: end; display: flex; gap: 4px; align-items: center; }
 .screen:fullscreen { background: #000; }
+/* fullscreen controls: bottom bar, only while the screen is fullscreen; .idle hides it and the cursor */
+.fs-bar { position: absolute; left: 50%; bottom: 16px; z-index: 6; transform: translateX(-50%); width: min(720px, calc(100% - 32px)); display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-radius: var(--radius); background: rgba(16, 15, 14, .85); border: 1px solid var(--line); transition: opacity var(--t) var(--ease); }
+.fs-bar .time { flex: none; padding: 0 6px; font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12px; color: var(--ink); }
+.fs-bar .rng { flex: 1; }
+.screen:not(:fullscreen) .fs-bar { display: none; }
+.screen.idle:fullscreen { cursor: none; }
+.screen.idle .fs-bar { opacity: 0; pointer-events: none; }
+/* deselected boxes: no handles; preview pane boxes show again on hover */
+.nosel .fh { display: none; }
+.lay-dst.nosel .lay-box:not(:hover) { border-color: transparent; }
+.lay-dst.nosel .lay-box:not(:hover) span { display: none; }
+/* timeline selection */
+.tl-blk.sel { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); color: var(--ink); }
+.tl-band { position: absolute; z-index: 4; box-sizing: border-box; background: var(--accent-soft); border: 1px solid var(--accent); pointer-events: none; }
+.tl-ph-t { position: absolute; top: 1px; left: 9px; padding: 0 5px; border-radius: 3px; background: var(--accent); color: var(--accent-ink); font: 600 10px/14px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; display: none; }
+.tl-ph.drag .tl-ph-t { display: block; }
 /* range + numeric scrub field */
 .rng { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .rng > input[type="range"] { flex: 1; min-width: 0; }
