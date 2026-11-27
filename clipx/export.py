@@ -14,7 +14,7 @@ PAIRS = {"mp4": ("h264", "h265"), "webm": ("vp9",), "mkv": ("h264", "h265", "vp9
 
 def settings(value=None):
     defaults = {"container": "mp4", "codec": "h264", "fps": "source", "bitrate": 8,
-                "ten_bit": False, "dest": "", "name": ""}
+                "ten_bit": False, "dest": "", "name": "", "resolution": "1080"}
     if value is None:
         return defaults
     if not isinstance(value, dict):
@@ -26,6 +26,8 @@ def settings(value=None):
     fps = result["fps"]
     if fps != "source" and (type(fps) is not int or fps not in (24, 25, 30, 60)):
         raise ValueError("export fps needs source, 24, 25, 30 or 60")
+    if result["resolution"] not in ("1080", "720"):
+        raise ValueError("export resolution needs 1080 or 720")
     rate = result["bitrate"]
     if type(rate) not in (int, float) or not math.isfinite(rate) or not 1 <= rate <= 200:
         raise ValueError("export bitrate needs 1..200 Mbps")
