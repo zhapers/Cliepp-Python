@@ -1,0 +1,390 @@
+"""MediaPipe face tracking turned into an ffmpeg crop-x expression."""
+
+from __future__ import annotations
+
+import math
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import atexit
+from contextlib import contextmanager
+from pathlib import Path
+
+from .config import APP_DIR, ffmpeg
+from .media import CREATE_NO_WINDOW, Cancelled, VideoInfo, child_process
+
+SAMPLE_FPS = 6
+SAMPLE_WIDTH = 480
+KEYFRAME_STEP = 0.5
+MAX_TERMS = 80
+_detector_lock = threading.Lock()
+_face_detector = None
+
+
+def _close_detector():
+    global _face_detector
+    with _detector_lock:
+        if _face_detector is not None:
+            _face_detector.close()
+            _face_detector = None
+
+
+atexit.register(_close_detector)
+
+
+@contextmanager
+def _detector(cancel=None, deadline=None):
+    global _face_detector
+    while True:
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("face sampling cancelled")
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("face sampling timed out")
+        if _detector_lock.acquire(timeout=.1):
+            break
+    try:
+        if _face_detector is None:
+            from mediapipe.tasks.python import BaseOptions, vision
+            remaining = 30 if deadline is None else max(.01, deadline - time.monotonic())
+            options = vision.FaceDetectorOptions(base_options=BaseOptions(model_asset_path=str(_model(remaining))),
+                                                 min_detection_confidence=.5)
+            _face_detector = vision.FaceDetector.create_from_options(options)
+        yield _face_detector
+    finally:
+        _detector_lock.release()
+
+
+def _even(value: float) -> int:
+    number = int(round(value))
+    return max(2, number - number % 2)
+
+
+MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/face_detector/"
+    "blaze_face_short_range/float16/latest/blaze_face_short_range.tflite"
+)
+MODEL_PATH = APP_DIR / "models" / "blaze_face_short_range.tflite"
+
+
+def _model(timeout=30) -> Path:
+    bundled = Path(getattr(sys, "_MEIPASS", "")) / "models" / MODEL_PATH.name
+    if bundled.is_file():
+        return bundled
+    if not MODEL_PATH.exists():
+        import urllib.request
+
+        MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        partial = MODEL_PATH.with_suffix(".part")
+        try:
+            with urllib.request.urlopen(MODEL_URL, timeout=timeout) as response, partial.open("wb") as output:
+                shutil.copyfileobj(response, output)
+            os.replace(partial, MODEL_PATH)
+        finally:
+            partial.unlink(missing_ok=True)
+    return MODEL_PATH
+
+
+def _samples(video: Path, start: float, duration: float, height: int,
+             cancel: threading.Event | None = None) -> list[float | None]:
+    if cancel is not None and cancel.is_set():
+        raise Cancelled("cancelled")
+    try:
+        import numpy as np
+        import mediapipe as mp
+    except ImportError as error:
+        raise RuntimeError(
+            "face tracking needs mediapipe and numpy: pip install mediapipe numpy"
+        ) from error
+
+    command = [
+        ffmpeg(),
+        "-v",
+        "error",
+        "-ss",
+        f"{start:.3f}",
+        "-i",
+        str(video.resolve()),
+        "-t",
+        f"{duration:.3f}",
+        "-an",
+        "-vf",
+        f"fps={SAMPLE_FPS},scale={SAMPLE_WIDTH}:{height}",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-",
+    ]
+    frame_bytes = SAMPLE_WIDTH * height * 3
+    centres: list[float | None] = []
+    with child_process(command, cancel, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                       creationflags=CREATE_NO_WINDOW) as process:
+        assert process.stdout is not None
+        with _detector(cancel) as detector:
+            while True:
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled("cancelled")
+                buffer = process.stdout.read(frame_bytes)
+                if len(buffer) < frame_bytes:
+                    break
+                frame = np.frombuffer(buffer, dtype=np.uint8).reshape(height, SAMPLE_WIDTH, 3)
+                # short-range BlazeFace expects ~square input: scan overlapping square tiles
+                side = min(height, SAMPLE_WIDTH)
+                steps = max(1, round(SAMPLE_WIDTH / side * 1.5))
+                offsets = sorted({round(i * (SAMPLE_WIDTH - side) / max(1, steps - 1)) for i in range(steps)})
+                boxes = []
+                for offset in offsets:
+                    if cancel is not None and cancel.is_set():
+                        raise Cancelled("cancelled")
+                    tile = np.ascontiguousarray(frame[:, offset : offset + side])
+                    result = detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=tile))
+                    boxes += [(offset, d.bounding_box) for d in result.detections]
+                centre = None
+                if boxes:
+                    offset, best = max(boxes, key=lambda item: item[1].width * item[1].height)
+                    centre = (offset + best.origin_x + best.width / 2) / SAMPLE_WIDTH
+                centres.append(centre)
+        code = process.wait()
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("cancelled")
+        if code:
+            raise RuntimeError(f"face sampling ffmpeg exited with {code}")
+    return centres
+
+
+def _interpolate(samples: list[float | None], duration: float, step: float) -> list[tuple[float, float]]:
+    known = [(index / SAMPLE_FPS, value) for index, value in enumerate(samples) if value is not None]
+    if not known:
+        return []
+    points: list[tuple[float, float]] = []
+    t = 0.0
+    index = 0
+    while t <= duration:
+        while index + 1 < len(known) and known[index + 1][0] <= t:
+            index += 1
+        if index + 1 < len(known):
+            t0, v0 = known[index]
+            t1, v1 = known[index + 1]
+            ratio = 0.0 if t1 <= t0 else max(0.0, min(1.0, (t - t0) / (t1 - t0)))
+            points.append((t, v0 + (v1 - v0) * ratio))
+        else:
+            points.append((t, known[-1][1]))
+        t += step
+    return points
+
+
+def _median(values: list[float], window: int = 5) -> list[float]:
+    radius = window // 2
+    output = []
+    for index in range(len(values)):
+        chunk = values[max(0, index - radius) : index + radius + 1]
+        output.append(sorted(chunk)[len(chunk) // 2])
+    return output
+
+
+def _smooth(points: list[tuple[float, float]], alpha: float = 0.35) -> list[tuple[float, float]]:
+    if not points:
+        return points
+    ys = _median([value for _, value in points])
+    smoothed = []
+    current = ys[0]
+    for value in ys:
+        current += alpha * (value - current)
+        smoothed.append(current)
+    return [(t, value) for (t, _), value in zip(points, smoothed)]
+
+
+def _compress(keyframes: list[tuple[float, float]], threshold: float) -> list[tuple[float, float]]:
+    kept = [keyframes[0]]
+    for t, value in keyframes[1:]:
+        if abs(value - kept[-1][1]) >= threshold:
+            kept.append((t, value))
+    if kept[-1][0] != keyframes[-1][0]:
+        kept.append(keyframes[-1])
+    return kept
+
+
+def bounded_path_expression(points, max_x):
+    threshold = 1.0
+    kept = _compress(points, threshold)
+    while len(kept) > MAX_TERMS:
+        threshold *= 1.5
+        kept = _compress(points, threshold)
+    return path_expression(kept, max_x)
+
+
+def path_expression(keyframes: list[tuple[float, float]], max_x: float) -> str:
+    """Piecewise-linear crop x as a sum of clamped ramps (ffmpeg expression)."""
+    if not keyframes:
+        return f"{max_x / 2:.1f}"
+    base = keyframes[0][1]
+    terms = []
+    for (t0, x0), (t1, x1) in zip(keyframes, keyframes[1:]):
+        span = t1 - t0
+        if span <= 0:
+            continue
+        slope = (x1 - x0) / span
+        if abs(slope) < 0.001:
+            continue
+        terms.append(f"({slope:.3f})*clip(t-{t0:.2f},0,{span:.2f})")
+    expression = f"{base:.1f}"
+    if terms:
+        expression += "+" + "+".join(terms)
+    return f"clip({expression},0,{max_x:.0f})"
+
+
+def track(video: Path, info: VideoInfo, start: float, duration: float,
+          cancel: threading.Event | None = None) -> list[list[float]]:
+    height = _even(SAMPLE_WIDTH * info.height / info.width)
+    centres = _samples(video, start, duration, height, cancel)
+    points = _interpolate(centres, duration, KEYFRAME_STEP)
+    if not points:
+        return []
+    smoothed = _smooth(points)
+    threshold = 6.0 / info.width
+    keyframes = _compress(smoothed, threshold)
+    while len(keyframes) > MAX_TERMS:
+        threshold *= 1.5
+        keyframes = _compress(smoothed, threshold)
+    return [[t, max(0.0, min(1.0, value))] for t, value in keyframes]
+
+
+def layout_faces(video: Path, width: int, height: int, start: float, end: float,
+                 timeout: float = 20, cancel: threading.Event | None = None) -> list[dict]:
+    import numpy as np
+    import mediapipe as mp
+
+    deadline = time.monotonic() + timeout
+    scale = 480 / max(width, height)
+    width, height = _even(width * scale), _even(height * scale)
+    boxes = []
+    with _detector(cancel, deadline) as detector:
+        for index in range(5):
+            if cancel is not None and cancel.is_set():
+                raise Cancelled("face sampling cancelled")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("face sampling timed out")
+            result = subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-ss",
+                str(start + (end - start) * (index + .5) / 5), "-i", str(video.resolve()),
+                "-frames:v", "1", "-vf", f"scale={width}:{height}", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=remaining, creationflags=CREATE_NO_WINDOW)
+            if result.returncode:
+                raise RuntimeError("face sampling ffmpeg failed")
+            if len(result.stdout) != width * height * 3:
+                continue
+            frame = np.frombuffer(result.stdout, dtype=np.uint8).reshape(height, width, 3)
+            side = min(width, height)
+            steps = max(1, math.ceil(max(width, height) / side * 1.5))
+            for step in range(steps):
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled("face sampling cancelled")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("face sampling timed out")
+                x = round(step * (width - side) / max(1, steps - 1))
+                y = round(step * (height - side) / max(1, steps - 1))
+                tile = np.ascontiguousarray(frame[y:y + side, x:x + side])
+                detected = detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=tile))
+                for detection in detected.detections:
+                    box = detection.bounding_box
+                    left, top = max(0, (x + box.origin_x) / width), max(0, (y + box.origin_y) / height)
+                    right = min(1, (x + box.origin_x + box.width) / width)
+                    bottom = min(1, (y + box.origin_y + box.height) / height)
+                    if right <= left or bottom <= top:
+                        continue
+                    candidate = [left, top, right, bottom]
+                    for old in boxes:
+                        intersection = max(0, min(right, old[2]) - max(left, old[0])) * max(0, min(bottom, old[3]) - max(top, old[1]))
+                        area = min((right - left) * (bottom - top), (old[2] - old[0]) * (old[3] - old[1]))
+                        if intersection > .35 * area:
+                            old[:] = [min(left, old[0]), min(top, old[1]), max(right, old[2]), max(bottom, old[3])]
+                            break
+                    else:
+                        if len(boxes) < 20:
+                            boxes.append(candidate)
+    if time.monotonic() >= deadline:
+        raise TimeoutError("face sampling timed out")
+    boxes = sorted(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)[:4]
+    faces = []
+    for left, top, right, bottom in boxes:
+        bw, bh = max(.05, right - left), max(.05, bottom - top)
+        x, y = min(.95, max(0, left - bw * .6)), min(.95, max(0, top - bh * .35))
+        right, bottom = min(1, max(x + .05, right + bw * .6)), min(1, max(y + .05, bottom + bh * 1.5))
+        faces.append({"x": x, "y": y, "w": right - x, "h": bottom - y})
+    return sorted(faces, key=lambda box: box["x"])
+
+
+def track_box(video, width, height, start, end, box, cancel=None, timeout=20):
+    """Track the marked face, not whichever face happens to be largest."""
+    import cv2
+    import numpy as np
+    deadline = time.monotonic() + timeout
+    width, height = _even(480 * width / max(width, height)), _even(480 * height / max(width, height))
+    fps = min(5, 599 / max(.001, end - start))
+    keys, template = [], None
+    bw, bh = max(2, round(box["w"] * width)), max(2, round(box["h"] * height))
+    x, y = min(width - bw, round(box["x"] * width)), min(height - bh, round(box["y"] * height))
+    with child_process([ffmpeg(), "-v", "error", "-nostdin", "-ss", str(start), "-i", str(video), "-t", str(end - start),
+        "-vf", f"fps={fps},scale={width}:{height}", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+        cancel, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW) as process:
+        while len(keys) < 600:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled("tracking cancelled")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("tracking timed out")
+            data = process.stdout.read(width * height)
+            if not data:
+                break
+            if len(data) != width * height:
+                raise RuntimeError("incomplete tracking frame")
+            frame = np.frombuffer(data, np.uint8).reshape(height, width)
+            if template is None:
+                template = frame[y:y + bh, x:x + bw].copy()
+            else:
+                pad = max(bw, bh)
+                left, top = max(0, x - pad), max(0, y - pad)
+                region = frame[top:min(height, y + bh + pad), left:min(width, x + bw + pad)]
+                scores = cv2.matchTemplate(region, template, cv2.TM_SQDIFF_NORMED)
+                score, _, point, _ = cv2.minMaxLoc(scores)
+                if score < .7:
+                    x = round(.5 * x + .5 * (left + point[0]))
+                    y = round(.5 * y + .5 * (top + point[1]))
+            keys.append({"t": len(keys) / fps, "x": min(1 - box["w"], x / width),
+                         "y": min(1 - box["h"], y / height), "w": box["w"], "h": box["h"]})
+        if process.wait():
+            if cancel is not None and cancel.is_set():
+                raise Cancelled("tracking cancelled")
+            raise RuntimeError("tracking decode failed")
+    return keys
+
+
+def crop_size(info: VideoInfo, out_w: int, out_h: int, zoom: float = 1.0) -> tuple[int, int]:
+    if not math.isfinite(zoom) or not 1 <= zoom <= 4:
+        raise ValueError("crop zoom needs 1..4")
+    scale = max(out_w / info.width, out_h / info.height) * zoom
+    return math.ceil(info.width * scale / 2) * 2, math.ceil(info.height * scale / 2) * 2
+
+
+def keyframe_expression(keyframes: list, info: VideoInfo, out_w: int, out_h: int,
+                        zoom: float = 1.0) -> str | None:
+    output_width, _ = crop_size(info, out_w, out_h, zoom)
+    max_x = output_width - out_w
+    if max_x <= 0 or not keyframes:
+        return None
+    points = {}
+    for t, x in keyframes:
+        t, x = float(t), float(x)
+        if not math.isfinite(t) or not math.isfinite(x) or t < 0 or not 0 <= x <= 1:
+            raise ValueError("keyframes need finite t >= 0 and x in 0..1")
+        points[t] = x * output_width - out_w / 2
+    return path_expression(sorted(points.items()), max_x)
+
+
+def crop_expression(video: Path, info: VideoInfo, start: float, duration: float,
+                    out_w: int = 1080, out_h: int = 1920) -> str | None:
+    if info.width / info.height <= out_w / out_h:
+        return None
+    return keyframe_expression(track(video, info, start, duration), info, out_w, out_h)

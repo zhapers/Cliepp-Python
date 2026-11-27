@@ -1,0 +1,16 @@
+# Core
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.9
+pywebview>=6.0
+yt-dlp>=2026.1
+
+# Transcription (local, CPU-friendly)
+faster-whisper>=1.0
+
+# Face tracking (optional at runtime; the app works without it)
+mediapipe>=0.10.14
+numpy>=1.26
+
+# build
+pyinstaller>=6.0
