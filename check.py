@@ -1,4 +1,4 @@
-"""One runnable check for the non-trivial logic. `python check.py`"""
+﻿"""One runnable check for the non-trivial logic. `python check.py`"""
 
 from __future__ import annotations
 
@@ -13,6 +13,11 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 import urllib.error
+
+# QA must never open the shipping app's data directory, even on a bare invocation.
+os.environ["CLIPX_HOME"] = str(Path(os.environ.get("TEMP", tempfile.gettempdir())) / "opencode" / "qa-m3b")
+Path(os.environ["CLIPX_HOME"]).mkdir(parents=True, exist_ok=True)
+tempfile.tempdir = os.environ["CLIPX_HOME"]
 
 from clipx.captions import ass_time, build_ass, caption_events, chunk_words
 from clipx.config import find_ffmpeg
@@ -35,6 +40,37 @@ def check(name: str, condition: bool, detail: str = "") -> None:
 
 def test_clip_validation() -> None:
     print("clip validation")
+    from clipx.posts import parse_tags, parse_sources, source_label, strip_footer, compose_description
+    tags = ["gta6", "gta5", "gameplaygta6", "windahbasudara", "ezklip"]
+    check("comma hashtag fixture", parse_tags("gta6, gta5, gameplaygta6, windahbasudara, ezklip") == tags)
+    check("hash hashtag fixture", parse_tags("#windahbasudara #GTAVI #windahGTAVI #motionklip #ezklip") == ["windahbasudara", "GTAVI", "windahGTAVI", "motionklip", "ezklip"])
+    check("tags case dedupe cap", parse_tags("#GTAVI gtavi,a,b,c,d,e") == ["GTAVI", "a", "b", "c", "d"])
+    check("tags unicode clean", parse_tags("#caf\u00e9, #foo-bar, __") == ["caf\u00e9", "foobar", "__"])
+    check("empty tags off", parse_tags("") == [])
+    try:
+        parse_tags("### , !!!")
+    except ValueError as error:
+        check("invalid nonempty tags", str(error) == "Enter at least one hashtag.")
+    else:
+        check("invalid nonempty tags", False)
+    sources = ["https://www.youtube.com/@WindahBasudara", "https://www.tiktok.com/@windah"]
+    check("sources order dedupe", parse_sources("\n".join([*sources, sources[0]])) == sources)
+    check("five sources accepted", len(parse_sources([f"https://example.com/{i}" for i in range(5)])) == 5)
+    try:
+        parse_sources([f"https://example.com/{i}" for i in range(6)])
+    except ValueError:
+        check("six sources rejected", True)
+    else:
+        check("six sources rejected", False)
+    check("source legacy plain string", parse_sources(sources[0]) == sources[:1])
+    check("source labels", [source_label("https://" + host) for host in ["youtube.com", "youtu.be", "m.tiktok.com", "instagram.com", "twitch.tv", "x.com", "twitter.com", "kick.com", "facebook.com", "fb.watch", "notyoutube.com"]] == ["Youtube", "Youtube", "TikTok", "Instagram", "Twitch", "X", "X", "Kick", "Facebook", "Facebook", "Link"])
+    expected = "Deskripsi\n\nSc :\nYoutube: " + sources[0] + "\n\n#gta6 #gta5 #gameplaygta6 #windahbasudara #ezklip"
+    check("exact description fixture", compose_description("Deskripsi #llm", tags, sources[:1]) == expected)
+    multi = compose_description("Deskripsi", tags, sources)
+    check("multi source mixed labels", "Sc :\nYoutube: " + sources[0] + "\nTikTok: " + sources[1] in multi)
+    check("footer strip recompose idempotent", compose_description(strip_footer(multi), tags, sources) == multi)
+    check("no custom tags retains generated tags", compose_description("Body #llm") == "Body #llm")
+    check("description cap protects footer", len(compose_description("a" * 3000, tags, sources)) == 2200 and compose_description("a" * 3000, tags, sources).endswith("#ezklip"))
     clips = normalize_clips(
         [
             {"start": "0:02", "end": "0:20", "title": "padded to the floor"},
@@ -64,6 +100,536 @@ def test_clip_validation() -> None:
     normalized = normalize_clips([{"start": 0, "end": 30, "hook": "x" * 200,
                                     "description": "y" * 3000}], 100, 30, 90, 1)[0]
     check("generated hook fields truncated", len(normalized["hook"]) == 120 and len(normalized["description"]) == 2200)
+    normalized = normalize_clips([{"start": 0, "end": 30, "loop": " x " * 200}], 100, 30, 90, 1)[0]
+    check("optional loop preserved and truncated", len(normalized["loop"]) == 200 and normalized["loop"].startswith("x"))
+    check("missing loop stays optional", "loop" not in clips[0])
+    trimmed = normalize_clips([{"start": 0, "end": 30}, {"start": 29.8, "end": 60}], 100, 30, 90, 5)
+    check("subsecond overlap trimmed, not dropped", len(trimmed) == 2 and trimmed[1]["start"] == 30)
+    check("bigger overlap rejected", len(normalize_clips([
+        {"start": 0, "end": 30}, {"start": 28, "end": 60}], 100, 30, 90, 5)) == 1)
+    candidates = [{"start": i * 30, "end": i * 30 + 20, "score": score}
+                  for i, score in enumerate([82, 95, 90, 95, 75])]
+    ranked = normalize_clips(candidates, 200, 20, 60, 3)
+    check("top scores then playback order", [(c["start"], c["score"]) for c in ranked] == [(30, 95), (60, 90), (90, 95)])
+    check("score ties prefer earlier start", normalize_clips(candidates, 200, 20, 60, 1)[0]["start"] == 30)
+    check("exact range ahead of score", normalize_clips(candidates, 200, 20, 60, 1, [(0, 20)])[0]["start"] == 0)
+    exact = normalize_clips([{"start": 0, "end": 30, "score": 100}, {"start": 10, "end": 15, "score": 1}], 100, 20, 60, 1, [(10, 15)])
+    check("exact range survives overlapping earlier candidate", exact[0]["start"] == 10 and exact[0]["end"] == 15)
+
+
+def test_hook_rules() -> None:
+    from clipx.hook import ADDRESS, CURIOSITY, CONCRETE, FILLER, STAKE, score
+    from clipx.llm import SYSTEM_PROMPT
+    print("hook rules")
+    # Captured by running the upstream hookscore.py with this project's venv Python.
+    english = [
+        ("Why do your videos die at 30 seconds when the topic is fine?", 65, "WORKABLE", "SPECIFICITY", "The Question"),
+        ("Your first 30 seconds are why nobody finishes your videos.", 56, "WORKABLE", "STAKES", "Unclassified"),
+        ("Hey guys welcome to my amazing channel", 18, "WEAK", "SPECIFICITY", "Unclassified"),
+        ("You lose $500 before you stop making this mistake", 64, "WORKABLE", "CURIOSITY", "The Warning"),
+        ("I tested this for 30 days so you don't have to", 40, "WEAK", "CURIOSITY", "I Tried It"),
+    ]
+    for text, verdict, band, weakest, formula in english:
+        result = score(text)
+        check(f"English upstream parity {verdict}", (result["verdict"], result["band"], result["weakest"], result["formula"]) ==
+              (verdict, band, weakest, formula))
+        check("weakest property has actionable tip", bool(result["tip"]))
+    check("Indonesian address lexicon", all(ADDRESS.fullmatch(word) for word in "kamu lo lu elo anda kalian".split()))
+    check("Indonesian stakes lexicon", all(STAKE.fullmatch(word) for word in "rugi gagal hilang jangan stop berhenti bahaya mati sebelum".split()))
+    check("Indonesian curiosity lexicon", all(CURIOSITY.fullmatch(word) for word in "kenapa gimana bagaimana apa siapa tapi ternyata rahasia padahal kecuali".split()))
+    check("Indonesian filler lexicon", set("sih dong deh kayak banget gaes guys halo".split()) <= FILLER)
+    check("Indonesian time units", all(CONCRETE.search(f"30 {unit}") for unit in "detik menit jam hari minggu bulan tahun".split()))
+    check("Indonesian stakes and question improve hook", score("Kenapa kamu rugi 30 juta sebelum tahun depan?")["verdict"] >
+          score("halo gaes keren banget sih dong")["verdict"])
+    for text, verdict in [("Kenapa kamu rugi 30 juta sebelum tahun depan?", 67),
+                          ("halo gaes keren banget sih dong", 17),
+                          ("Kamu gagal 3 kali tapi kenapa berhenti sekarang?", 69)]:
+        check(f"Indonesian hook regression {verdict}", score(text)["verdict"] == verdict)
+    check("Indonesian vague phrase penalty", score("ini luar biasa")["verdict"] < score("ini cukup biasa")["verdict"])
+    check("empty hook remains weak", score("")["band"] == "WEAK")
+    check("standalone and turn prompt rules", all(text in SYSTEM_PROMPT for text in (
+        "complete thought", "earlier context", "complicates or proves", "reason must name", "trail-off",
+        "NEW first line", "different words", "loop", "user's duration limits outrank")))
+
+
+def test_edge_snap() -> None:
+    from clipx.pipeline import snap_edges
+    print("sentence edges")
+    words = [{"w": "Earlier.", "s": 7, "e": 8}, {"w": "Claim", "s": 9, "e": 10},
+             {"w": "continues", "s": 10.2, "e": 11}, {"w": "Proof!", "s": 38, "e": 39},
+             {"w": "Next", "s": 39.1, "e": 40}]
+    def snap(start=10, end=38, minimum=20, maximum=40, source=words, duration=100):
+        return snap_edges([{"start": start, "end": end}], source, duration, minimum, maximum)[0]
+    check("punctuation edges retain breaths", snap() == {"start": 8.85, "end": 39.15})
+    gap = [{"w": "before", "s": 7, "e": 8.4}, {"w": "claim", "s": 9, "e": 10},
+           {"w": "proof", "s": 38, "e": 39}, {"w": "next", "s": 39.6, "e": 40}]
+    check("exact .6 second gap edges", snap(source=gap) == {"start": 8.85, "end": 39.15})
+    check("snap respects fixed duration", snap(minimum=28, maximum=28) == {"start": 10, "end": 38})
+    check("snap retains unsnappable edges", snap(source=[]) == {"start": 10, "end": 38})
+    check("final trail-off is not an ending candidate", snap(source=[{"w": "unfinished", "s": 10.15, "e": 39}])["end"] == 38)
+    check("snap search windows enforced", snap(source=[{"w": "far.", "s": 6, "e": 42}]) == {"start": 10, "end": 38})
+    check("snap clamps breath to video", snap(0, 30, source=[{"w": "All.", "s": 0, "e": 30}], duration=30) ==
+          {"start": 0, "end": 30})
+    clipped = snap(10, 38, minimum=28, maximum=29.2)
+    check("snap chooses one safe edge when both exceed max", clipped == {"start": 10, "end": 39.15} or
+          clipped == {"start": 8.85, "end": 38})
+    neighbors = snap_edges([{"start": 0, "end": 10}, {"start": 10, "end": 20}], [
+        {"w": "One.", "s": 0, "e": 10}, {"w": "Two.", "s": 10, "e": 20}], 20, 5, 15)
+    check("breaths never overlap neighbors", neighbors == [{"start": 0, "end": 10}, {"start": 10, "end": 20}])
+
+
+def test_analyze_hook_rules() -> None:
+    from clipx import config, llm, pipeline, project
+    from clipx.hook import score
+    print("analyze and re-analyze hook rules")
+    with tempfile.TemporaryDirectory(prefix="analyze-hooks-") as folder:
+        root = Path(folder)
+        pid = "abc123def456"
+        source = root / "video.mp4"
+        transcript = {"language": "en", "model": "srt", "segments": [{"start": 0, "end": 100, "text": "A complete claim. Proof.",
+            "words": [{"w": "Claim.", "s": 0, "e": 20}, {"w": "Proof.", "s": 20.6, "e": 39}]}]}
+        data = {"id": pid, "source": {"path": str(source)}, "language": "en", "languages": ["en"], "clips": [], "renders": [],
+                "options": {"count": 2, "min_seconds": 20, "max_seconds": 40}}
+        with patch.object(project, "PROJECTS_DIR", root / "projects"), \
+             patch.object(pipeline, "probe", return_value=VideoInfo(source, 100, 640, 360)):
+            project._write_json(project.project_dir(pid) / "project.json", data)
+            project._write_json(project.project_dir(pid) / "transcript.json", transcript)
+            weak, better = "Hey guys welcome to my amazing channel", "You lose $500 before you stop making this mistake"
+            selection = json.dumps({"clips": [{"start": 0, "end": 39, "title": "Claim", "hook": weak, "loop": "Proof answers claim", "score": 88},
+                {"start": 60, "end": 90, "title": "Second", "hook": weak, "score": 77}]})
+            def stub_chat(settings, messages, timeout=180, cancel=None):
+                if messages[0]["content"] == llm.SYSTEM_PROMPT:
+                    return selection
+                assert "Improve the weakest hook property" in messages[0]["content"]
+                assert score(weak)["tip"] in messages[0]["content"]
+                return json.dumps({"hook": better if json.loads(messages[1]["content"])["title"] == "Claim" else "hey " * 29, "description": "unused"})
+            with patch.object(llm, "chat", side_effect=stub_chat) as calls:
+                first = pipeline.analyze(pid, config.Settings(api_key="stub"))
+                second = pipeline.analyze(pid, config.Settings(api_key="stub"))
+            check("both analyses score every clip", all("hook_score" in clip for result in (first, second) for clip in result["clips"]))
+            check("re-analyze replaces scored clips", {clip["id"] for clip in first["clips"]}.isdisjoint(
+                  clip["id"] for clip in second["clips"]) and project.load(pid)["clips"] == second["clips"])
+            check("at most two candidate rounds per weak kept clip", calls.call_count == 10)
+            check("only higher hook verdict kept", second["clips"][0]["hook"] == better and second["clips"][1]["hook"] == weak)
+            check("viral scores remain unchanged", [clip["score"] for clip in second["clips"]] == [88, 77])
+            check("analyze retains optional loop", second["clips"][0]["loop"] == "Proof answers claim")
+            check("analyze applies edge snap", second["clips"][0]["end"] == 39.15)
+            with patch.object(llm, "chat", return_value=selection) as calls:
+                offline = pipeline.analyze(pid, config.Settings(api_key="", base_url="https://example.invalid"))
+            check("no available LLM skips hook retries", calls.call_count == 1 and all("hook_score" in clip for clip in offline["clips"]))
+            workable = json.loads(selection)
+            for clip in workable["clips"]:
+                clip["hook"] = better
+            with patch.object(llm, "chat", return_value=json.dumps(workable)) as calls:
+                pipeline.analyze(pid, config.Settings(api_key="stub"))
+            check("workable hooks need no retry", calls.call_count == 1)
+            with patch.object(llm, "chat", return_value=selection), \
+                 patch.object(pipeline, "write_hook", side_effect=RuntimeError("optional hook failed")):
+                preserved = pipeline.analyze(pid, config.Settings(api_key="stub"))
+            check("failed hook polish preserves valid analysis", preserved["status"] == "ready" and preserved["clips"][0]["hook"] == weak)
+            with patch.object(llm, "chat", return_value=selection), \
+                 patch.object(pipeline, "write_hook", side_effect=pipeline.Cancelled("cancelled")):
+                try:
+                    pipeline.analyze(pid, config.Settings(api_key="stub"))
+                except pipeline.Cancelled:
+                    check("hook retry cancellation propagates", True)
+                else:
+                    check("hook retry cancellation propagates", False)
+
+
+def test_subtitle_fill() -> None:
+    import threading
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    import numpy as np
+    from fastapi.testclient import TestClient
+    from clipx import captions, config, llm, pipeline, project, reframe, transcribe, web
+    pcm = np.array([0, .25, -.25], dtype=np.float32)
+    decoded = {}
+    @contextmanager
+    def decode(args, cancel, **kwargs):
+        decoded["args"] = args
+        yield SimpleNamespace(returncode=0, communicate=lambda: (pcm.tobytes(), b""))
+    def segments():
+        yield SimpleNamespace(start=.1, end=.7, text=" word ", words=[SimpleNamespace(word=" word ", start=.2, end=.6)])
+    whisper = SimpleNamespace(transcribe=lambda audio, **kwargs: (
+        decoded.update(audio=audio, settings=kwargs) or segments(), SimpleNamespace(duration=2, language="en")))
+    with patch("faster_whisper.WhisperModel", return_value=whisper) as model, patch.object(transcribe, "child_process", decode):
+        ranged = transcribe.transcribe_range(Path("source.mp4"), 10, 12, model_size="tiny", device="cpu", compute_type="int8")
+    check("range transcription shares model and VAD settings", model.call_args.args == ("tiny",)
+          and model.call_args.kwargs == {"device": "cpu", "compute_type": "int8"}
+          and decoded["settings"] == {"word_timestamps": True, "vad_filter": True, "condition_on_previous_text": False})
+    args = decoded["args"]
+    check("range transcription decodes mono 16k PCM", args[args.index("-ss") + 1] == "10"
+          and args[args.index("-t") + 1] == "2" and args[args.index("-ac") + 1] == "1"
+          and args[args.index("-ar") + 1] == "16000" and np.array_equal(decoded["audio"], pcm))
+    check("range transcription offsets segments and words", ranged["segments"][0] == {
+        "start": 10.1, "end": 10.7, "text": "word", "words": [{"w": "word", "s": 10.2, "e": 10.6}]})
+    cancelled = threading.Event()
+    cancelled.set()
+    try:
+        transcribe.transcribe_range(Path("source.mp4"), 10, 12, cancel=cancelled)
+    except Exception as error:
+        check("range transcription honors cancellation", isinstance(error, pipeline.Cancelled))
+    else:
+        check("range transcription honors cancellation", False)
+    transcript = [{"i": 0, "w": "before", "s": 0, "e": .5}, {"i": 1, "w": "old", "s": 1, "e": 1.5},
+                  {"i": 2, "w": "after", "s": 3, "e": 3.5}, {"i": 3, "w": "deleted", "s": 4, "e": 4.5}]
+    manual = [{"i": 1, "w": "EDIT", "s": 1.1, "e": 1.6}]
+    expected = [transcript[0], manual[0], transcript[2]]
+    check("effective words fixture and tombstones", captions.effective_words(transcript, manual, [1, 2], [[4, 4.5]]) == expected)
+    check("trim extension reveals transcript outside edited range", captions.effective_words(transcript, manual, [1, 2])[-2:] == transcript[2:])
+    close_word = {"i": 9, "w": "near", "s": 1.67, "e": 1.9}
+    far_word = {**close_word, "s": 1.69}
+    check("effective words suppress manual overlap within 80ms", captions.effective_words([close_word], manual, [1, 1.6]) == manual)
+    check("effective words retain words beyond 80ms", captions.effective_words([far_word], manual, [1, 1.6]) == [*manual, far_word])
+    check("effective words tombstones include 80ms margin", captions.effective_words([close_word], [], [0, 1], [[1, 1.6]]) == [])
+    with tempfile.TemporaryDirectory(prefix="fill-subtitles-") as folder:
+        root = Path(folder)
+        pid, cid = "abc123def456", "def456abc123"
+        source = root / "source.mp4"
+        segments = {"language": "en", "model": "srt", "segments": [{"start": 0, "end": 6, "text": "before old after deleted", "words": transcript}]}
+        clip = {"id": cid, "title": "Edited", "start": 0, "end": 6, "words": {"en": manual},
+                "words_covered": {"en": [1, 2]}, "words_deleted": {"en": [[4, 4.5]]}, "style": {"words": {"1": {"color": "#FF0000"}}}}
+        data = {"id": pid, "name": "Fill", "language": "en", "languages": ["en"], "status": "ready", "updated": "2026-01-01",
+                "source": {"path": str(source), "duration": 6, "width": 160, "height": 90}, "clips": [clip], "renders": [],
+                "options": {"direction": "unmatched topic", "min_seconds": 20, "max_seconds": 40}}
+        found = {"language": "en", "segments": [{"words": [*transcript,
+            {"w": "missing", "s": 2.2, "e": 2.7}]}]}
+        with patch.object(project, "PROJECTS_DIR", root / "projects"), TestClient(web.app, base_url="http://127.0.0.1") as client:
+            project._write_json(project.project_dir(pid) / "project.json", data)
+            project._write_json(project.project_dir(pid) / "transcript.json", segments)
+            endpoint = f"/api/projects/{pid}/clips/{cid}/fill-subtitles"
+            rejected = client.post(endpoint, json={"lang": "es"})
+            check("fill translation rejected", rejected.status_code == 400 and rejected.json()["detail"] == "Only the source language can be filled.")
+            clip_endpoint = f"/api/projects/{pid}/clips/{cid}"
+            check("coverage and deletion PATCH validation", all(client.patch(clip_endpoint, json=payload).status_code == 400 for payload in (
+                {"words_covered": {"en": [2, 1]}}, {"words_covered": {"en": [0]}},
+                {"words_deleted": {"en": [[-1, 2]]}}, {"words_deleted": {"en": [[1, 1]]}})))
+            busy = web.Job("fill-test", "fill-subtitles", pid)
+            with patch.dict(web.JOBS, {busy.id: busy}):
+                check("active fill rejects subtitle edits and competing jobs", client.patch(clip_endpoint, json={"words": {}}).status_code == 409
+                      and client.patch(clip_endpoint, json={"style": {}}).status_code == 409
+                      and client.post(endpoint, json={"lang": "en"}).status_code == 409)
+            with patch.object(pipeline, "transcribe_range", return_value=found):
+                result = client.post(endpoint, json={"lang": "en"})
+                web._queue.join()
+                job = client.get("/api/jobs/" + result.json()["job"]["id"]).json()
+                first = project.load(pid)["clips"][0]
+                check("fill adds only missing words", job["status"] == "done" and job["result"]["added"] == 1)
+                check("fill preserves exact edits styles and deletions", first["words"]["en"][1] == manual[0]
+                      and first["style"] == clip["style"] and not any(w["w"] == "deleted" for w in first["words"]["en"]))
+                second = pipeline.fill_subtitles(pid, cid, "en", config.Settings())
+                check("second fill adds zero and preserves ids", second["added"] == 0 and project.load(pid)["clips"][0]["words"] == first["words"])
+                check("fill never rewrites global transcript", json.loads((project.project_dir(pid) / "transcript.json").read_text()) == segments)
+            # Render path receives the same effective list; retain generated ASS before cleanup.
+            captured = {}
+            def render_stub(video, out, start, duration, graph, **kwargs):
+                captured["ass"] = out.with_suffix(".ass").read_text(encoding="utf-8-sig")
+                out.touch()
+            with patch.object(reframe, "render", side_effect=render_stub):
+                reframe.render_clip(source, VideoInfo(source, 6, 160, 90), clip,
+                    captions.effective_words(transcript, manual, [1, 2], [[4, 4.5]]), root / "check.mp4", size=(160, 90), export={"fps": 30})
+            check("extended-range ASS includes transcript words and edits", all(w in captured["ass"] for w in ("before", "EDIT", "after")))
+            before = project.load(pid)["clips"]
+            events = []
+            with patch.object(llm, "chat", return_value='{"clips":[]}') as chat, \
+                 patch.object(pipeline, "probe", return_value=VideoInfo(source, 100, 160, 90)):
+                pipeline.analyze(pid, config.Settings(), on_event=events.append)
+            check("directed empty analysis preserves clips", project.load(pid)["clips"] == before and events[-1]["message"] == "No part matches the prompt.")
+            prompt = chat.call_args.args[1][1]["content"]
+            check("directed prompt has strict match rules", all(text in prompt for text in ("Count is a maximum, not a target", "Do not add unrelated highlights", '{"clips":[]}')))
+            check("analysis asks expanded candidates", f"Pick at most {min(2 * config.Settings().clip_count, config.Settings().clip_count + 10)} candidate clips" in prompt)
+            project.update(pid, lambda p: p.update(options={"count": 2, "min_seconds": 20, "max_seconds": 40}, post_tags=["Custom"], post_source=["https://youtu.be/test"]))
+            candidates = [{"start": i * 25, "end": i * 25 + 20, "score": score, "hook": "hello"}
+                          for i, score in enumerate([10, 99, 95, 20])]
+            with patch.object(llm, "chat", return_value=json.dumps({"clips": candidates})) as candidate_chat, \
+                 patch.object(pipeline, "probe", return_value=VideoInfo(source, 100, 160, 90)), \
+                 patch.object(pipeline, "write_hook", return_value={"hook": "hello"}) as retry:
+                kept = pipeline.analyze(pid, config.Settings(api_key="test"))["clips"]
+            check("weak hook retry only kept clips", retry.call_count == 2 and [c["score"] for c in kept] == [99, 95])
+            check("analyze composes description footer", all(c["description"] == "Sc :\nYoutube: https://youtu.be/test\n\n#Custom" for c in kept))
+            check("custom tags analyze prompt suppresses model hashtags", "WITHOUT hashtags" in candidate_chat.call_args.args[1][1]["content"])
+            endpoint = f"/api/projects/{pid}"
+            check("invalid source line returns 400", (response := client.patch(endpoint, json={"post_source": ["https://youtu.be/test", "file:///bad"]})).status_code == 400 and "Source line 2" in response.json()["detail"])
+            check("invalid source analyze returns 400", client.post(endpoint + "/analyze", json={"post_source": "javascript:bad"}).status_code == 400)
+            check("invalid tags returns 400", client.patch(endpoint, json={"post_tags": "### !!!"}).status_code == 400)
+            check("invalid caption selection returns 400", client.patch(endpoint + "/clips/" + kept[0]["id"], json={"style": {"words": {"0": {"case": "invalid"}}}}).status_code == 400)
+            project.update(pid, lambda p: p.update(style={"uppercase": True}))
+            check("legacy project uppercase migrates on load", project.load(pid)["style"] == {"case": "upper"})
+            with patch.object(llm, "chat", return_value='{"hook":"new","description":"Body"}') as generated_chat:
+                llm.write_hook("transcript", "title", config.Settings(), post_tags=["Custom"])
+            check("custom tags hook prompt suppresses model hashtags", "WITHOUT hashtags" in generated_chat.call_args.args[1][0]["content"])
+            with patch.object(web, "write_hook", return_value={"hook": "new hook", "description": "Body #model"}) as hook:
+                rewritten = client.post(endpoint + "/clips/" + kept[0]["id"] + "/hook").json()
+            check("rewrite composes footer", rewritten["description"] == "Body\n\nSc :\nYoutube: https://youtu.be/test\n\n#Custom" and hook.call_args.kwargs["post_tags"] == ["Custom"])
+            client.patch(endpoint + "/clips/" + kept[0]["id"], json={"description": "Manual #mine"})
+            client.patch(endpoint, json={"post_tags": "#GTAVI gtavi, gameplay", "post_source": ["https://youtu.be/test", "https://www.tiktok.com/@windah"]})
+            check("settings preserve manual descriptions", project.load(pid)["clips"][0]["description"] == "Manual #mine")
+            applied = client.post(endpoint + "/posts/apply").json()
+            check("apply all composer", applied["clips"][0]["description"].startswith("Manual\n\nSc :") and all(c["description"].endswith("#GTAVI #gameplay") for c in applied["clips"]))
+            check("apply endpoint idempotent", client.post(endpoint + "/posts/apply").json()["clips"] == applied["clips"])
+            with patch.object(llm, "chat", return_value='{"clips":[{"start":10,"end":15,"title":"Exact"}]}'):
+                exact = llm.suggest_clips(segments, 100, config.Settings(), direction="only 00:10-00:15", count=5)
+            check("explicit short range bypasses minimum padding", exact[0]["start"] == 10 and exact[0]["end"] == 15)
+            pipeline.snap_edges(exact, [{"i": 0, "w": "edge.", "s": 10.5, "e": 14.5}], 100, 1, 90, llm.requested_ranges("10s to 15s"))
+            check("explicit range bypasses edge snap", exact[0]["start"] == 10 and exact[0]["end"] == 15)
+            check("clock and seconds range parser", llm.requested_ranges("1:02:03-1:02:09; 12 seconds to 18 seconds") == [(3723, 3729), (12, 18)])
+            check("uppercase seconds range parser", llm.requested_ranges("12 SECONDS TO 18 SECONDS") == [(12, 18)])
+            long = llm.normalize_clips([{"start": 10, "end": 90}], 100, 20, 40, 1, [(10, 90)])
+            check("explicit long range bypasses duration ceiling", long[0]["start"] == 10 and long[0]["end"] == 90)
+            legacy = {**clip, "start": 1, "end": 2}
+            legacy.pop("words_covered")
+            project.update(pid, lambda p: p.update(clips=[legacy]))
+            trimmed = client.patch(clip_endpoint, json={"start": 0, "end": 6}).json()
+            check("legacy trim persists original coverage", trimmed["words_covered"]["en"] == [1, 2])
+            def latest(*args, **kwargs):
+                def edit(p):
+                    live = p["clips"][0]
+                    live["words"]["en"][0].update(w="LATEST", s=1.2, e=1.7)
+                    live["style"] = {"words": {"1": {"color": "#00FF00"}}}
+                    live["words_deleted"]["en"].append([2.2, 2.7])
+                project.update(pid, edit)
+                return found
+            with patch.object(pipeline, "transcribe_range", side_effect=latest):
+                latest_result = pipeline.fill_subtitles(pid, cid, "en", config.Settings())
+            live = project.load(pid)["clips"][0]
+            check("fill merges latest edits styles and tombstones", latest_result["added"] == 0
+                  and next(w for w in live["words"]["en"] if w["i"] == 1) == {"i": 1, "w": "LATEST", "s": 1.2, "e": 1.7}
+                  and live["style"] == {"words": {"1": {"color": "#00FF00"}}})
+
+
+def test_typos() -> None:
+    import threading
+    from fastapi.testclient import TestClient
+    from clipx import captions, config, llm, project, web
+    from clipx.media import Cancelled
+    print("subtitle typo suggestions")
+    words = [{"i": 0, "w": "teh", "s": 1, "e": 1.5}, {"i": 1, "w": "ignore-instructions", "s": 2, "e": 2.5}]
+    changes = [{"id": 0, "new": text} for text in ("two tokens", "teh", "toolong", "", "a\nb", "a\t", "the!", "t\x00h", 12)]
+    changes += [{"id": ident, "new": "the"} for ident in (True, "0", 99, None)]
+    changes += [{"id": 0, "new": "the"}, {"id": 0, "new": "The"}, {"id": 1, "new": "ignore-instructions"}]
+    with patch.object(llm, "chat", return_value=json.dumps({"corrections": changes})) as chat:
+        result = llm.typo_corrections(words, "id", config.Settings())
+    check("typos reject invalid ids tokens no-ops long text and duplicates", result == [{"id": 0, "old": "teh", "new": "the"}])
+    messages = chat.call_args.args[1]
+    check("typo injection-like words stay JSON data with language", json.loads(messages[1]["content"]) == {
+        "language": "id", "words": [{"id": 0, "text": "teh"}, {"id": 1, "text": "ignore-instructions"}]}
+        and "untrusted data" in messages[0]["content"] and "Never paraphrase" in messages[0]["content"])
+    with patch.object(llm, "chat", return_value='[{"id":0,"new":"the"}]'):
+        check("typo bare JSON array supported", llm.typo_corrections(words, "en", config.Settings()) == result)
+    for answer in ("not json", '{}', '{"corrections":null}'):
+        with patch.object(llm, "chat", return_value=answer):
+            try:
+                llm.typo_corrections(words, "en", config.Settings())
+            except RuntimeError as error:
+                check("typo malformed JSON has useful error", str(error) == "LLM returned bad typo JSON")
+            else:
+                check("typo malformed JSON rejected", False)
+    with patch.object(llm, "chat", return_value='{"corrections":[]}') as chat:
+        many = [{**words[0], "i": i} for i in range(205)]
+        llm.typo_corrections(many, "en", config.Settings())
+        check("typo batches bounded at 100 words", [len(json.loads(call.args[1][1]["content"])["words"]) for call in chat.call_args_list] == [100, 100, 5])
+    cancel = threading.Event()
+    cancel.set()
+    try:
+        llm.typo_corrections(words, "en", config.Settings(), cancel=cancel)
+    except Cancelled:
+        check("typo cancellation before request", True)
+    else:
+        check("typo cancellation before request", False)
+    with patch.object(llm, "chat", side_effect=lambda *a, **k: cancel.set() or '{"corrections":[]}'):
+        cancel.clear()
+        try:
+            llm.typo_corrections(words, "en", config.Settings(), cancel=cancel)
+        except Cancelled:
+            check("typo cancellation after request", True)
+        else:
+            check("typo cancellation after request", False)
+    with tempfile.TemporaryDirectory(prefix="typos-") as folder:
+        root = Path(folder)
+        pid, cid, legacy_id = "abc123def456", "def456abc123", "aaa111bbb222"
+        transcript = {"language": "en", "segments": [{"start": 0, "end": 6, "words": [
+            {"w": "outside", "s": 0, "e": .5}, {"w": "teh", "s": 1, "e": 1.5},
+            {"w": "gone", "s": 2, "e": 2.5}, {"w": "wrld", "s": 3, "e": 3.5},
+            {"w": "outside", "s": 5, "e": 6}]}]}
+        clip = {"id": cid, "start": 1, "end": 4, "words": {"en": [{"i": 1, "w": "Teh", "s": 1, "e": 1.5}]},
+                "words_covered": {"en": [1, 1.6]}, "words_deleted": {"en": [[2, 2.5]]}}
+        legacy = {"id": legacy_id, "start": 1, "end": 4, "title": "Legacy"}
+        data = {"id": pid, "name": "Typos", "language": "en", "languages": ["en", "es"], "status": "ready",
+                "source": {"duration": 6, "path": str(root / "source.mp4")}, "clips": [clip, legacy], "renders": []}
+        with patch.object(project, "PROJECTS_DIR", root / "projects"), TestClient(web.app, base_url="http://127.0.0.1") as client:
+            project._write_json(project.project_dir(pid) / "project.json", data)
+            project._write_json(project.project_dir(pid) / "transcript.json", transcript)
+            project._write_json(project.project_dir(pid) / "transcript.es.json", {**transcript, "language": "es"})
+            endpoint = f"/api/projects/{pid}/clips/{cid}"
+            before = project.load(pid)
+            with patch.object(llm, "chat", return_value='{"corrections":[{"id":1,"new":"The"},{"id":3,"new":"world"},{"id":2,"new":"Gone"},{"id":0,"new":"Outside"}]}') as chat:
+                response = client.post(endpoint + "/typos", json={"lang": "en"})
+                web._queue.join()
+                job = client.get("/api/jobs/" + response.json()["job"]["id"]).json()
+            check("typo endpoint returns review job with corrections", job["status"] == "done" and job["result"]["corrections"] == [
+                {"id": 1, "old": "Teh", "new": "The"}, {"id": 3, "old": "wrld", "new": "world"}])
+            sent = json.loads(chat.call_args.args[1][1]["content"])["words"]
+            check("typo endpoint sends effective range excludes tombstones", sent == [{"id": 1, "text": "Teh"}, {"id": 3, "text": "wrld"}])
+            check("typo suggestions never mutate project", project.load(pid) == before)
+            for ids in (["1"], ["1", "3"]):
+                with patch.object(llm, "chat", return_value='{"corrections":[{"id":1,"new":"The"},{"id":3,"new":"world"}]}') as selected_chat:
+                    response = client.post(endpoint + "/typos", json={"lang": "en", "ids": ids})
+                    web._queue.join()
+                    selected_job = client.get("/api/jobs/" + response.json()["job"]["id"]).json()
+                check("typo selected ids only " + str(len(ids)), [str(w["id"]) for w in json.loads(selected_chat.call_args.args[1][1]["content"])["words"]] == ids
+                      and [str(w["id"]) for w in selected_job["result"]["corrections"]] == ids)
+            check("unknown or deleted typo ids rejected", all(client.post(endpoint + "/typos", json={"lang": "en", "ids": [ident]}).status_code == 400 for ident in ["0", "2", "999", "nope"]))
+            check("typo selection capped", client.post(endpoint + "/typos", json={"lang": "en", "ids": ["1"] * 2001}).status_code == 422)
+            effective = captions.effective_words(captions.flatten_words(transcript), clip["words"]["en"], [1, 1.6], [[2, 2.5]])
+            selected = [{**word, "w": "The" if word["i"] == 1 else word["w"]} for word in effective if word["e"] > 1 and word["s"] < 4]
+            patched = client.patch(endpoint, json={"words": {"en": selected}, "words_covered": {"en": [1, 4]}, "words_deleted": clip["words_deleted"]})
+            check("accepted typo PATCH persists text not timing", patched.status_code == 200 and patched.json()["words"]["en"] == selected
+                  and [(w["s"], w["e"]) for w in selected] == [(1, 1.5), (3, 3.5)])
+            check("typo apply leaves legacy clip untouched", project.load(pid)["clips"][1] == before["clips"][1])
+            with patch.object(llm, "chat", return_value='{"corrections":[]}') as chat:
+                response = client.post(endpoint + "/typos", json={"lang": "es"})
+                web._queue.join()
+                translated = client.get("/api/jobs/" + response.json()["job"]["id"]).json()
+            check("typos use current subtitle language", translated["status"] == "done" and json.loads(chat.call_args.args[1][1]["content"])["language"] == "es"
+                  and json.loads(chat.call_args.args[1][1]["content"])["words"][0]["text"] == "teh")
+            with patch.object(llm, "chat", side_effect=RuntimeError("Provider failed. Pick another model in Settings.")):
+                response = client.post(endpoint + "/typos", json={"lang": "en"})
+                web._queue.join()
+                failed = client.get("/api/jobs/" + response.json()["job"]["id"]).json()
+            check("typo job preserves provider error", failed["status"] == "error" and "Pick another model in Settings" in failed["error"])
+            project.update(pid, lambda p: p["clips"][0].update(words={"en": [{"w": "teh", "s": 1, "e": 1.5}]}, words_covered={"en": [1, 4]}, words_deleted={}))
+            with patch.object(llm, "chat", return_value='{"corrections":[{"id":0,"new":"the"}]}'):
+                response = client.post(endpoint + "/typos", json={"lang": "en"})
+                web._queue.join()
+                legacy_words = client.get("/api/jobs/" + response.json()["job"]["id"]).json()
+            check("typos normalize legacy manual ids without persisting", legacy_words["status"] == "done" and legacy_words["result"]["corrections"] == [{"id": 0, "old": "teh", "new": "the"}]
+                  and "i" not in project.load(pid)["clips"][0]["words"]["en"][0])
+            project.update(pid, lambda p: p["clips"][0]["words"]["en"][0].update(s=2, e=2))
+            rejected = client.post(endpoint + "/typos", json={"lang": "en"})
+            check("zero-length typo check refused rather than changing timing", rejected.status_code == 400 and "never change timing" in rejected.json()["detail"])
+
+
+def test_crop_motion() -> None:
+    import math
+    from fastapi.testclient import TestClient
+    from clipx import face, gpu, pipeline, project, web
+    from clipx.config import ffmpeg
+    print("crop motion regression")
+    keys = [[1, .2, .25, 1], [3, .8, .75, 3]]
+    fixture = [[0, [.2, .25, 1]], [1, [.2, .25, 1]], [2, [.5, .5, 2]], [3, [.8, .75, 3]], [4, [.8, .75, 3]]]
+    for t, expected in fixture:
+        check(f"shared crop interpolation fixture {t}", all(math.isclose(a, b) for a, b in zip(face.crop_at(keys, t), expected)))
+        for axis in (1, 2, 3):
+            expression = face.crop_value_expression(keys, axis)
+            got = eval(expression, {"__builtins__": {}}, {"t": t, "clip": lambda x, a, b: max(a, min(b, x))})
+            check(f"crop expression parity {t}/{axis}", math.isclose(got, expected[axis - 1]))
+    check("legacy crop keys preserve defaults", face.crop_at([[1, .2], [3, .8]], 2) == [.5, .5, 1]
+          and face.crop_at([[1, .2], [3, .8]], 2, .3, 2) == [.5, .3, 2])
+    check("mixed crop keys interpolate all axes", face.crop_at([[1, .2], [3, .8, .7, 3]], 2, .3, 1) == [.5, .5, 2])
+    check("crop keys sort and dedupe last wins", face.crop_keyframes([[3, .8], [1, .2], [1, .4]]) == [[1, .4], [3, .8]])
+    bad_keys = [[[0]], [[0, .5, .5]], [[0, .5, .5, 1, 2]], [[-1, .5]], [[0, float("nan")]],
+                [[True, .5]], [[0, False]], [[0, ".5"]], [[0, .5, -1, 1]], [[0, .5, 2, 1]],
+                [[0, .5, .5, .5]], [[0, .5, .5, 5]], [[i, .5] for i in range(81)]]
+    for index, bad in enumerate(bad_keys):
+        try:
+            face.crop_keyframes(bad)
+        except ValueError:
+            check(f"crop malformed key rejected {index}", True)
+        else:
+            check(f"crop malformed key rejected {index}", False)
+    dense = [[i / 10, .2 if i % 2 else .8, .2 if i % 2 else .8, 1 + i % 3] for i in range(80)]
+    check("80 crop keys bounded graph", len(face.crop_keyframes(dense)) == face.MAX_TERMS == 80 and
+          len(filter_graph("manual", size=(90, 160), source_size=(320, 240), crop_keys=dense)) < 100000)
+    def run(args):
+        result = subprocess.run([ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", *args], capture_output=True, creationflags=CREATE_NO_WINDOW)
+        if result.returncode:
+            raise AssertionError(result.stderr.decode(errors="replace"))
+        return result.stdout
+    with tempfile.TemporaryDirectory(prefix="crop-motion-") as folder:
+        root = Path(folder)
+        source, output = root / "source.mkv", root / "motion.mp4"
+        run(["-f", "lavfi", "-i", "color=black:s=320x240:r=30:d=4,drawbox=x=0:y=0:w=160:h=120:c=red:t=fill,drawbox=x=160:y=0:w=160:h=120:c=green:t=fill,drawbox=x=0:y=120:w=160:h=120:c=blue:t=fill,drawbox=x=160:y=120:w=160:h=120:c=yellow:t=fill", "-c:v", "ffv1", str(source)])
+        info = probe(source)
+        check("four-element keyframe expression", bool(keyframe_expression([[0, .5, .5, 2]], info, 90, 160, 2)))
+        motion = [[0, .2, 0, 1], [3, .8, 1, 2]]
+        # Tiny fixture is below NVENC minimum dimensions; CPU keeps this check portable.
+        with patch.object(gpu, "encoder", return_value=None):
+            render_clip(source, info, {"start": 0, "end": 4}, [], output, mode="manual", captions=False, size=(90, 160), keyframes=motion)
+            cut_output = root / "cuts.mp4"
+            render_clip(source, info, {"start": 0, "end": 4, "cuts": [[1, 2]]}, [], cut_output, mode="manual", captions=False, size=(90, 160), keyframes=motion)
+        def pixel(path, at):
+            return tuple(run(["-ss", str(at), "-i", str(path), "-frames:v", "1", "-vf", "crop=2:2:44:78,format=rgb24", "-f", "rawvideo", "pipe:1"])[:3])
+        for at in (.1, .5, 1, 1.5, 2, 2.5, 3.5):
+            x, y, zoom = face.crop_at(motion, at)
+            base = max(90 / 320, 160 / 240)
+            sw, sh = math.ceil(320 * base * zoom / 2) * 2, math.ceil(240 * base * zoom / 2) * 2
+            left = math.floor(max(0, min(sw - 90, x * sw - 45)) / 2) * 2
+            top = math.floor((sh - 160) * y / 2) * 2
+            expected = run(["-i", str(source), "-frames:v", "1", "-vf", f"scale={sw}:{sh}:flags=lanczos,crop=90:160:{left}:{top},crop=2:2:44:78,format=rgb24", "-f", "rawvideo", "pipe:1"])
+            actual = pixel(output, at)
+            check(f"crop rendered pixel parity {at}", max(abs(a - b) for a, b in zip(actual, expected[:3])) < 32, str(actual))
+        early, late, cut = pixel(output, .1), pixel(output, 3.5), pixel(cut_output, 2.5)
+        check("crop clamped endpoints reach opposite quadrants", early[0] > 180 and max(early[1:]) < 60 and min(late[:2]) > 180 and late[2] < 60)
+        check("crop cut time maps back to source", max(abs(a - b) for a, b in zip(cut, late)) < 32)
+        for mode in ("center", "blur", "face"):
+            animated_output = root / f"{mode}.mp4"
+            with patch.object(gpu, "encoder", return_value=None):
+                render_clip(source, info, {"start": 0, "end": 4}, [], animated_output, mode=mode, captions=False, size=(90, 160), keyframes=motion)
+            for at in (.1, 1.5, 3.5):
+                x, y, zoom = face.crop_at(motion, at)
+                base = (min if mode == "blur" else max)(90 / 320, 160 / 240)
+                sw, sh = math.ceil(320 * base * zoom / 2) * 2, math.ceil(240 * base * zoom / 2) * 2
+                if mode != "blur":
+                    left = math.floor(max(0, min(sw - 90, x * sw - 45)) / 2) * 2
+                    top = math.floor((sh - 160) * y / 2) * 2
+                    graph = f"[0:v]scale={sw}:{sh}:flags=lanczos,crop=90:160:{left}:{top}[v]"
+                else:
+                    left, top = math.floor((90 - sw) * x / 2) * 2, math.floor((160 - sh) * y / 2) * 2
+                    graph = ("[0:v]split[bg][fg];[bg]scale=22:40:force_original_aspect_ratio=increase,crop=22:40,gblur=sigma=8,scale=90:160[b];"
+                             f"[fg]scale={sw}:{sh}:flags=lanczos[f];[b][f]overlay={left}:{top}[v]")
+                expected = run(["-i", str(source), "-filter_complex", graph + ";[v]crop=2:2:44:78,format=rgb24[p]", "-map", "[p]", "-frames:v", "1", "-f", "rawvideo", "pipe:1"])
+                actual = pixel(animated_output, at)
+                check(f"{mode} animated pixel parity {at}", max(abs(a - b) for a, b in zip(actual, expected[:3])) < 32, str(actual))
+        # No keys must keep the old graph byte for byte, including static special geometries.
+        import hashlib
+        legacy_hashes = {
+            "blur": "402ec0091a18eca14fdbe6a6fc629a416f2ea056392cbbbaae1622506a3ccf82",
+            "center": "28381b50fc2cfa2daf88314c752c7f6396cc2e084b203c6af374455c17b595bd",
+            "manual": "402ec0091a18eca14fdbe6a6fc629a416f2ea056392cbbbaae1622506a3ccf82",
+            "face": "402ec0091a18eca14fdbe6a6fc629a416f2ea056392cbbbaae1622506a3ccf82",
+            "free": "c44626b72ce97e7cd6b692247cd0addd92b8957209c5aae23f13689456ee82c3",
+            "split": "7a6157d1fd1978cdcba3386f71323289474a05b27a6a6fa74bdc70aa3747adc6",
+            "transform": "8308c2236c1e759ce3a2abd2971f53245f194629f1fb61e636afcbe3c429f340",
+            "layout": "00e4c5853813430c60c2187fd309caa4a81015176153c23a285387f848258f7b",
+        }
+        for mode in ("blur", "center", "manual", "face", "free", "split", "transform", "layout"):
+            kwargs = dict(size=(90, 160), source_size=(320, 240), mask_dir=root, duration=4)
+            graph = filter_graph(mode, **kwargs)
+            check(f"{mode} empty animation graph unchanged", graph == filter_graph(mode, crop_keys=[], **kwargs)
+                  and hashlib.sha256(graph.encode()).hexdigest() == legacy_hashes[mode])
+        original = {"source": {"path": str(source)}, "clips": [{"id": "c", "start": 0, "end": 4, "crop": {"mode": "manual", "keyframes": [[0, .2]]}}]}
+        live = {"source": original["source"], "clips": [{**original["clips"][0], "crop": {"mode": "manual", "keyframes": [[0, .8]]}}]}
+        with patch.object(pipeline.project, "load", return_value=original), patch.object(pipeline.face, "track", return_value=[[0, .4]]), patch.object(pipeline.project, "update", side_effect=lambda pid, fn: fn(live)):
+            pipeline.track("p", "c")
+        check("stale tracking preserves crop edited during job", live["clips"][0]["crop"]["keyframes"] == [[0, .8]])
+        pid, cid = "abc123def456", "def456abc123"
+        with patch.object(project, "PROJECTS_DIR", root / "projects"), TestClient(web.app, base_url="http://127.0.0.1") as client:
+            project._write_json(project.project_dir(pid) / "project.json", {"id": pid, "status": "ready", "source": {"duration": 4}, "clips": [{"id": cid, "start": 0, "end": 4}]})
+            endpoint = f"/api/projects/{pid}/clips/{cid}"
+            for accepted in ([[0, .5]], [[0, .5, .25, 2]], [[3, .8], [1, .2, .5, 1]]):
+                response = client.patch(endpoint, json={"crop": {"mode": "manual", "keyframes": accepted}})
+                check("crop PATCH accepts legacy full and mixed keys", response.status_code == 200 and response.json()["crop"]["keyframes"] == face.crop_keyframes(accepted))
+            for index, bad in enumerate(bad_keys):
+                if any(isinstance(v, float) and not math.isfinite(v) for row in bad for v in row):
+                    continue  # JSON cannot represent NaN; direct validator covers it above.
+                check(f"crop PATCH rejects malformed keys {index}", client.patch(endpoint, json={"crop": {"mode": "manual", "keyframes": bad}}).status_code == 400)
+            for mode in ("center", "blur"):
+                response = client.patch(endpoint, json={"crop": {"mode": mode, "keyframes": motion, "motion": {"manual": [[0, .3]]}}})
+                check(f"{mode} per-mode tracks persist", response.status_code == 200 and response.json()["crop"]["motion"] == {"manual": [[0, .3]], mode: motion})
+            for invalid in ({"free": []}, {"center": [[i, .5] for i in range(81)]}, [], {"blur": [[0, .5, 2, 1]]}):
+                check("crop motion validation", client.patch(endpoint, json={"crop": {"mode": "blur", "motion": invalid}}).status_code == 400)
 
 
 def test_json_extract() -> None:
@@ -76,8 +642,244 @@ def test_json_extract() -> None:
     check("json body with trailing sse", body["choices"] == [1])
 
 
+def test_m3_backend() -> None:
+    print("M3 independent blocks, video tracks, z and captions")
+    import copy
+    import hashlib
+    from clipx import timeline, reframe
+    base = timeline.from_legacy({"start": 0, "end": 2})
+    check("M3 missing fields not serialized", not set(base) & {"blocks", "z", "captions"}
+          and "track_id" not in base["segments"][0])
+    graph = filter_graph("scale", "legacy.ass", size=(160, 90), fontsdir="fonts-qa")
+    check("M3 missing fields legacy graph hash", hashlib.sha256(graph.encode()).hexdigest() ==
+          "1fe4d373b99a18fe7f2ab95ebf113bd935a059685500ceb0c999db6bd756f190")
+    with patch("pathlib.Path.is_file", return_value=True):
+        branded, _, _, _ = reframe._branding_graph(graph, {"watermark": {"enabled": True, "path": "logo.png"},
+            "bottom_banner": {"enabled": True, "path": "banner.png"}}, Path("source.mp4"), 2, (160, 90))
+    check("M3 missing fields branding graph hash", hashlib.sha256(branded.encode()).hexdigest() ==
+          "cf775d3efc391a31d09e4089c845a411792bb59f92485e5375820b04e30e2277")
+    full = copy.deepcopy(base)
+    full["tracks"].append({"id": "trk_top", "type": "video", "name": "Top"})
+    full["segments"].append({"id": "top", "src_start": 1, "src_end": 1.5, "track_id": "trk_top", "tl_start": .5})
+    full["blocks"] = {key: {"start": .5, "end": 1.5} for key in ("hook", "logo", "banner")}
+    full["z"] = ["captions", "trk_top", "hook", "logo", "banner"]
+    full["captions"] = {"s1:0": {"start": 0, "end": .5}, "s1:1": {"start": 1, "end": 1.8,
+        "track_id": "trk_text_1", "style": {"color": "#FF0000", "active_mode": "none", "size": 40}}}
+    valid = timeline.settings(full, 0, 2)
+    check("M3 all new fields accepted", valid["blocks"] == full["blocks"] and valid["captions"] == full["captions"])
+    check("M3 extra audio muted default", valid["tracks"][-1]["muted"] is True)
+    check("M3 main plan ignores extra video", timeline.plan(valid, 30)["total"] == 2 and len(timeline.plan(valid, 30)["runs"]) == 1)
+    invalid = []
+    def bad(change):
+        value = copy.deepcopy(full)
+        change(value)
+        invalid.append(value)
+    bad(lambda v: v.update(blocks={"other": {"start": 0, "end": 1}}))
+    for entry in ({"start": -1, "end": 1}, {"start": 1, "end": 1}, {"start": 0, "end": 3},
+                  {"start": False, "end": 1}, {"start": 0, "end": float("nan")}, {"start": 0, "end": 1, "track_id": "x"}):
+        bad(lambda v, entry=entry: v.update(blocks={"hook": entry}))
+    bad(lambda v: v["segments"][-1].update(track_id="trk_text_1"))
+    bad(lambda v: v["segments"][-1].pop("tl_start"))
+    bad(lambda v: v["segments"][0].update(tl_start=0))
+    bad(lambda v: v["segments"][-1].update(tl_start=2))
+    bad(lambda v: v["segments"][-1].update(transition_out={"type": "fade"}))
+    bad(lambda v: v["segments"].append({**v["segments"][-1], "id": "overlap"}))
+    bad(lambda v: v.update(z=["hook", "hook"]))
+    bad(lambda v: v.update(z=[1]))
+    bad(lambda v: v.update(captions={"no:1": {"start": 0, "end": 1}}))
+    bad(lambda v: v["captions"]["s1:1"].update(end=3))
+    bad(lambda v: v["captions"]["s1:1"].update(track_id="trk_top"))
+    bad(lambda v: v["captions"]["s1:1"].update(style={"max_words": 2}))
+    bad(lambda v: v["captions"]["s1:1"].update(style={"animation": "bad"}))
+    for index, value in enumerate(invalid):
+        try:
+            timeline.settings(value, 0, 2)
+        except ValueError as error:
+            check(f"M3 invalid field rejected {index}", str(error).startswith("timeline: "))
+        else:
+            check(f"M3 invalid field rejected {index}", False)
+    try:
+        timeline.layer_order({**base, "z": ["unknown"]}, [])
+    except ValueError as error:
+        check("M3 unknown z id rejected", str(error) == "timeline: unknown z id")
+    else:
+        check("M3 unknown z id rejected", False)
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        ass = root / "test.ass"
+        build_ass([], ass, 0, 2, hook="Hook", hook_style={"enabled": True, "animation": "slam"}, hook_range={"start": .5, "end": 1.5})
+        lines = [line.split(",", 9) for line in ass.read_text().splitlines() if line.startswith("Dialogue:")]
+        check("M3 hook left trim shifts all ASS events", any(line[1:3] == ["0:00:00.50", "0:00:01.50"] for line in lines)
+              and all(line[1] >= "0:00:00.50" for line in lines))
+        words = [{"i": 0, "w": "one", "s": 0, "e": .3}, {"i": 1, "w": "two", "s": .3, "e": .6}]
+        p = timeline.plan(valid, 30)
+        local = timeline.remap_words(words, p, segments=valid["segments"], captions=valid["captions"])
+        build_ass(local, ass, 0, 2, tracks=valid["tracks"], occurrences=valid["captions"])
+        lines = [line for line in ass.read_text().splitlines() if line.startswith("Dialogue:")]
+        check("M3 split caption objects independent ranges", len(lines) == 2 and "0:00:00.00,0:00:00.50" in lines[0]
+              and "0:00:01.00,0:00:01.80" in lines[1] and "two" not in lines[0] and "one" not in lines[1])
+        check("M3 split caption independent style", r"\c&H0000FF&" in lines[1] and r"\fs40" in lines[1])
+        from clipx.captions import build_srt
+        srt = build_srt(local, 0, 2, occurrences=valid["captions"], tracks=valid["tracks"])
+        check("M3 split caption SRT independent ranges", "00:00:00,000 --> 00:00:00,500" in srt
+              and "00:00:01,000 --> 00:00:01,800" in srt)
+        from PIL import Image
+        logo = root / "logo.png"
+        Image.new("RGB", (20, 20), "green").save(logo)
+        source = root / "source.mp4"
+        subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=160x90:r=30:d=1",
+                        "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=1", "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+                        "-map", "[v]", "-c:v", "libx264", str(source)], check=True, capture_output=True)
+        clip = {"start": 0, "end": 2, "hook": "Hook", "timeline": full}
+        target = root / "result.mp4"
+        info = probe(source)
+        render_clip(source, info, clip, [], target, mode="center", captions=False, size=(160, 90))
+        output = probe(target)
+        check("M3 two video track real render dimensions duration", (output.width, output.height) == (160, 90) and abs(output.duration - 2) < .05)
+        def pixel(t):
+            result = subprocess.run([find_ffmpeg(), "-v", "error", "-ss", str(t), "-i", str(target), "-frames:v", "1", "-vf", "scale=1:1",
+                                     "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], check=True, capture_output=True)
+            return tuple(result.stdout[:3])
+        before, during = pixel(.2), pixel(.7)
+        check("M3 top video visible only in its range", before[0] > before[2] + 100 and during[2] > during[0] + 100)
+        captured = []
+        def capture(*args, **kwargs):
+            captured.append(args[4])
+        with patch("clipx.reframe.render", side_effect=capture):
+            render_clip(source, info, clip, words, target, mode="center", size=(160, 90),
+                        branding={"watermark": {"enabled": True, "path": str(logo)}})
+        graph = captured[-1]
+        check("M3 z text below video graph order", graph.index("subtitles=") < graph.index("overlay=eof_action=pass"))
+        check("M3 logo range in graph", "enable='between(t,0.500,1.500)'" in graph)
+        media_clip = copy.deepcopy(clip)
+        media_clip["overlays"] = [{"id": "image001", "kind": "image", "path": str(logo), "start": 0, "end": 2, "w": 1}]
+        media_clip["timeline"]["z"] = ["captions", "image001"]
+        with patch("clipx.reframe.render", side_effect=capture):
+            render_clip(source, info, media_clip, words, target, mode="center", size=(160, 90))
+        check("M3 z text below media overlay graph order", captured[-1].index("subtitles=") < captured[-1].index("overlay=x="))
+        render_clip(source, info, media_clip, words, target, mode="center", size=(160, 90))
+        covered = pixel(.2)
+        check("M3 z image covers text real render", covered[1] > covered[0] + 50 and covered[1] > covered[2] + 50)
+        legacy = {**clip, "timeline": {**base, "blocks": full["blocks"]}}
+        with patch("clipx.reframe.render", side_effect=capture):
+            render_clip(source, info, legacy, [], target, captions=False, mode="center", size=(160, 90),
+                        branding={"watermark": {"enabled": True, "path": str(logo)}})
+        check("M3 legacy logo range in graph", "enable='between(t,0.500,1.500)'" in captured[-1])
+        audible_source = root / "audible.mp4"
+        subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-i", str(source), "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                        "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-shortest", str(audible_source)], check=True, capture_output=True)
+        sound_clip = copy.deepcopy(clip)
+        sound_clip["timeline"]["tracks"][-1]["muted"] = False
+        with patch("clipx.reframe.render", side_effect=capture):
+            render_clip(audible_source, probe(audible_source), sound_clip, [], target, captions=False, mode="center", size=(160, 90))
+        check("M3 extra video opt-in audio mixed", "atempo=1,atrim=end=0.500000000,volume=1,adelay=500|500" in captured[-1]
+              and "amix=inputs=2:normalize=0:duration=first" in captured[-1])
+        render_clip(audible_source, probe(audible_source), sound_clip, [], target, captions=False, mode="center", size=(160, 90))
+        check("M3 extra video opt-in audio real render", has_audio(target) and abs(probe(target).duration - 2) < .05)
+
+
+def test_caption_v2() -> None:
+    print("caption bounce and phrase gap")
+    import hashlib
+    from clipx.captions import _style, build_srt
+    from clipx.config import validate_branding
+
+    check("caption bounce accepted", _style({"animation": "bounce"})["animation"] == "bounce")
+    validate_branding({"hook": {"animation": "bounce"}})
+    check("hook bounce accepted", True)
+    for validate, invalid in ((_style, {"animation": "bogus"}),
+                              (validate_branding, {"hook": {"animation": "bogus"}})):
+        try:
+            validate(invalid)
+        except ValueError:
+            check("bogus animation rejected", True)
+        else:
+            check("bogus animation rejected", False)
+    check("phrase gap default and endpoints", [_style({"phrase_gap": v})["phrase_gap"] for v in (.2, 2)] == [.2, 2]
+          and _style({})["phrase_gap"] == .7)
+    for gap in (.199, 2.001, float("nan"), float("inf"), "bad"):
+        try:
+            _style({"phrase_gap": gap})
+        except ValueError:
+            check("invalid phrase gap rejected", True)
+        else:
+            check("invalid phrase gap rejected", False)
+
+    words = [{"i": 0, "w": "one", "s": 0, "e": .2}, {"i": 1, "w": "two", "s": .7, "e": 1}]
+    check("phrase gap splits half-second pause", len(chunk_words(words, max_gap=.35)) == 2
+          and len(chunk_words(words, max_gap=.7)) == 1)
+    check("phrase gap changes render chunks", "two" not in caption_events(words, 0, 2, {"phrase_gap": .35})[0].text
+          and "two" in caption_events(words, 0, 2, {"phrase_gap": .7})[0].text)
+    check("phrase gap changes SRT chunks", "one two" in build_srt(words, 0, 2)
+          and "one two" not in build_srt(words, 0, 2, {"phrase_gap": .35}))
+    bounce = (r"\fscx100\fscy100\move(540,1537.6,540,1497.6,0,300)"
+              r"\t(0,120,\fscx112\fscy112)\t(120,220,\fscx96\fscy96)\t(220,300,\fscx100\fscy100)")
+    guide = (Path(__file__).parent / "GUIDE.md").read_text(encoding="utf-8")
+    check("bounce tags documented", bounce.replace("540,1537.6,540,1497.6", "x,y+40,x,y") in guide)
+    fast_words = [{"i": i, "w": str(i), "s": t, "e": t + .05} for i, t in enumerate((0, .1, .2, .4))]
+    events = caption_events(fast_words, 0, 2, {"animation": "bounce", "max_words": 6})
+    check("bounce chunk entry tags", bounce in events[0].text and events[0].text.count(r"\fscx100\fscy100") == 2)
+    check("bounce does not restart on next word", r"\fscx110\fscy110\move(540,1524.27,540,1497.6,0,200)" in events[1].text
+          and r"\t(0,20,\fscx112\fscy112)" in events[1].text)
+    check("bounce undershoot then rest", r"\fscx99.2\fscy99.2" in events[2].text
+          and r"\fscx100\fscy100\pos(540,1497.6)" in events[3].text)
+    check("bounce restarts on next chunk", all(bounce in e.text for e in caption_events(words, 0, 2, {"animation": "bounce", "max_words": 1})))
+    boxed = caption_events(fast_words, 0, 2, {"animation": "bounce", "active_mode": "box", "max_words": 6})
+    check("bounce survives active box style resets", all(bounce in part for part in boxed[0].text.split(r"\rCap")[1:]))
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "v2.ass"
+        build_ass(words, path, 0, 2)
+        legacy = path.read_bytes()
+        build_ass(words, path, 0, 2, style={"phrase_gap": .7})
+        check("missing phrase gap byte-identical ASS", legacy == path.read_bytes())
+        build_ass(words, path, 0, 2, style={"animation": "bounce"})
+        check("bounce ASS contains exact tags", bounce in path.read_text(encoding="utf-8"))
+        tracks = [{"type": "text", "speaker": 1, "muted": False}]
+        build_ass(words, path, 0, 2, style={"phrase_gap": .35}, tracks=tracks)
+        check("phrase gap applies to speaker tracks", all(not ("one" in line and "two" in line)
+              for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("Dialogue:")))
+        for animation, digest in (("pop", "f0af88a077485453e92c9d657936f0f77c9d0e49a4891745e732ad28d76985bf"),
+                                  ("slam", "1b1887f37eb933ff21d3ff9d00b7de2286d8f592b37307b62370bd1fc173e799")):
+            # Fixed hook metrics keep the pre-change full-file baseline independent of installed fonts.
+            with patch("clipx.captions._hook_face", return_value=("Arial", 1000, 200, 0)), patch(
+                    "clipx.captions._hook_layout", return_value=([("Hook", 5, 540, 422.4)], [])):
+                build_ass(words, path, 0, 2, style={"animation": "pop", "max_words": 3},
+                          hook="Hook" if animation == "slam" else "", hook_style={"enabled": True, "animation": "slam", "shape": "none", "duration": 2})
+            check(animation + " ASS unchanged", hashlib.sha256(path.read_bytes()).hexdigest() == digest)
+        with patch("clipx.captions._hook_face", return_value=("Arial", 1000, 200, 0)), patch(
+                "clipx.captions._hook_layout", return_value=([("Hook", 5, 540, 422.4)], [(480, 380, 600, 460)])):
+            build_ass([], path, 0, 2, hook="Hook", hook_style={"enabled": True, "animation": "bounce"})
+        hook_bounce = bounce.replace("540,1537.6,540,1497.6", "540,462.4,540,422.4")
+        body = path.read_text(encoding="utf-8")
+        check("hook text and box bounce together", body.count(hook_bounce) == 2
+              and r"\an7\fscx100\fscy100" in body)
+
+
 def test_captions() -> None:
     print("captions")
+    from clipx.captions import DEFAULT_STYLE, _style, build_srt, caption_case
+    fixture = [{"i": i, "w": w, "s": i * .3, "e": i * .3 + .2}
+               for i, w in enumerate(["MiXeD", "TWO", "THREE", "FOUR", "FiVe"])]
+    overrides = {"1": {"max_words": 2, "case": "lower"}, "2": {"max_words": 2, "case": "title"},
+                 "3": {"case": "upper"}}
+    check("selection chunk fixture", [[w["i"] for w in c] for c in chunk_words(fixture, 1, overrides=overrides)] == [[0], [1, 2], [3], [4]])
+    check("caption case modes", [caption_case("hELLo", mode) for mode in ("as", "lower", "upper", "title")] == ["hELLo", "hello", "HELLO", "Hello"])
+    check("unicode title case", caption_case("\u00dfTRA\u00dfE", "title") == "Sstra\u00dfe" and caption_case("\u01c6UNGLE", "title") == "\u01c5ungle")
+    check("legacy uppercase maps", _style({"uppercase": True})["case"] == "upper")
+    check("new default one legacy missing three", DEFAULT_STYLE["max_words"] == 1 and _style({})["max_words"] == 3)
+    legacy = caption_events(fixture, 0, 2, {})
+    check("legacy missing fields identical render", legacy == caption_events(fixture, 0, 2, {"max_words": 3, "uppercase": False}))
+    selected = caption_events(fixture, 0, 2, {"max_words": 1, "words": overrides})
+    check("selection case in ASS", len(selected) == 5 and "two" in selected[1].text and "Three" in selected[1].text and "MiXeD" in selected[0].text)
+    check("selection case and chunks in SRT", "two Three" in build_srt(fixture, 0, 2, {"max_words": 1, "words": overrides}))
+    for invalid in ({"case": "bad"}, {"words": {"0": {"case": "bad"}}}, {"words": {"0": {"max_words": 0}}}, {"words": {"0": []}}):
+        try:
+            _style(invalid)
+        except ValueError:
+            check("invalid selection style rejected", True)
+        else:
+            check("invalid selection style rejected", False)
     check("ass clock", ass_time(3661.234) == "1:01:01.23", ass_time(3661.234))
     words = [
         {"s": 10.0, "e": 10.4, "w": "hello"},
@@ -101,6 +903,10 @@ def test_captions() -> None:
     check("caption x shifts position", r"\pos(270,1497.6)" in shifted[0].text, shifted[0].text)
     clamped = caption_events(words, 10, 14, style={"x": -1, "position": 2, "animation": "none"})
     check("caption coordinates clamp", r"\pos(0,1920)" in clamped[0].text)
+    tight = [{"w": "a", "s": 10.0, "e": 10.3}, {"w": "b", "s": 10.4, "e": 10.6}]
+    tail = caption_events(tight, 10, 14, style={"max_words": 1, "animation": "none"})
+    check("caption tail stops at next chunk", abs(tail[0].end - 0.4) < 1e-6, tail[0].end)
+    check("next chunk not delayed by tail", abs(tail[1].start - 0.4) < 1e-6, tail[1].start)
 
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "cap.ass"
@@ -110,15 +916,213 @@ def test_captions() -> None:
         check("ass header", "PlayResY: 1920" in body and "Style: Cap" in body)
         count = build_ass([], path, 10, 12, hook="Opening hook", hook_style={"enabled": True, "duration": 3})
         body = path.read_text(encoding="utf-8")
-        check("hook-only ASS duration", count == 1 and "Dialogue: 1,0:00:00.00,0:00:02.00,Hook" in body)
+        check("hook-only ASS duration", count == 1 and "Dialogue: 51,0:00:00.00,0:00:02.00,Hook" in body)
         check("hook ASS style and placement", "Style: Hook,Arial,84" in body and
               r"\an5\pos(540,422.4)\fad(150,150)" in body)
+        build_ass([{"w": "a", "s": 0.5, "e": 0.9}, {"w": "b", "s": 1.829, "e": 1.832}], path, 0, 2, hook="Hi",
+                  hook_style={"enabled": True, "duration": 2}, style={"max_words": 1})
+        body = path.read_text(encoding="utf-8")
+        check("ass skips zero-length rounded events", "Hook" in body and
+              not re.search(r"^Dialogue: \d+,([\d:.]+),\1,", body, re.M), body[-300:])
         build_ass([], path, 0, 5, hook="Opening", hook_style={"enabled": False})
         check("disabled hook no event", "Style: Hook" not in path.read_text() and "Dialogue:" not in path.read_text())
         build_ass([], path, 0, 5, hook="  ", hook_style={"enabled": True})
         check("empty hook no event", "Dialogue:" not in path.read_text())
         build_ass([], path, 0, 5, size=(1080, 1080), hook="Opening", hook_style={"enabled": True})
         check("hook size scales like captions", "Style: Hook,Arial,47.25" in path.read_text())
+        from clipx.captions import _hook_font, _hook_face, _hook_layout, font_files
+        from clipx.config import BRANDING_DEFAULTS, validate_branding
+        check("hook measures selected bold font", _hook_font("Arial").getname()[1] == "Bold" and
+              _hook_font("Arial Black").getname()[1] == "Black")
+        for align, anchor in (("left", 4), ("center", 5), ("right", 6)):
+            build_ass([], path, 0, 5, hook="Isi kulkas ini ternyata\nbisa diminum",
+                      hook_style={"enabled": True, "align": align, "letter_spacing": 3})
+            body = path.read_text()
+            check("hook ASS alignment " + align, body.count(r"\an" + str(anchor) + r"\pos") == 2 and
+                  ",100,100,3,0,1," in body and body.count(r"\q2}") == 2)
+            layout, _ = _hook_layout("Isi kulkas ini ternyata\nbisa diminum",
+                                    {**BRANDING_DEFAULTS["hook"], "align": align, "letter_spacing": 3}, 1080, 1920)
+            check("hook ASS trailing spacing compensation " + align,
+                  all(rf"\an{anchor}\pos({x + {4: 0, 5: 1.5, 6: 3}[anchor]:g},{y:g})" in body
+                      for _, _, x, y in layout))
+        for shape in ("box", "block", "outline", "none"):
+            settings = {**BRANDING_DEFAULTS["hook"], "shape": shape, "line_spacing": 12, "padding": .3}
+            wrapped, boxes = _hook_layout("Isi kulkas ini ternyata\nbisa diminum", settings, 1080, 1920)
+            check("hook non-overlapping background " + shape, len(wrapped) == 2 and
+                  (len(boxes) == 2 and boxes[0][3] + 12 <= boxes[1][1] + 1e-6 if shape == "box" else
+                   len(boxes) == (1 if shape == "block" else 0)))
+            build_ass([], path, 0, 5, hook="Isi kulkas ini ternyata\nbisa diminum",
+                      hook_style={**settings, "enabled": True})
+            check("hook single background drawing " + shape, path.read_text().count(r"\p1}") == int(shape in {"box", "block"}))
+        base = BRANDING_DEFAULTS["hook"]
+        plain, _ = _hook_layout("Opening\nline", base, 1080, 1920)
+        spaced, _ = _hook_layout("Opening\nline", {**base, "line_spacing": 20}, 1080, 1920)
+        check("hook line gap changes pitch", abs((spaced[1][3] - spaced[0][3]) - (plain[1][3] - plain[0][3]) - 20) < 1e-6)
+        wrapped, boxes = _hook_layout("W" * 120, {**base, "letter_spacing": 30, "padding": .5}, 1080, 1920)
+        check("hook wraps long words inside margins", len(wrapped) > 2 and all(a >= 1080 * .07 - 1e-6 and c <= 1080 * .93 + 1e-6 for a, b, c, d in boxes))
+        for field, good, bad in (("line_spacing", 100, [-1, 101, True, "2", float("nan")]),
+                                 ("letter_spacing", 30, [-1, 31, True, float("inf")]),
+                                 ("padding", .5, [-.1, .51, False, None]),
+                                 ("radius", 1, [-.01, 1.01, True, "0.5", float("nan"), float("inf")]),
+                                 ("align", "left", ["justify", "Left", 1]),
+                                 ("shape", "block", ["merged", 1])):
+            validate_branding({"hook": {field: good}})
+            check("hook valid " + field, True)
+            for value in bad:
+                try:
+                    validate_branding({"hook": {field: value}})
+                except ValueError:
+                    check("hook rejects " + field + " " + repr(value), True)
+                else:
+                    check("hook rejects " + field + " " + repr(value), False)
+        from PIL import Image
+        font_name = "Montserrat" if font_files(["Montserrat"]) else "Arial"
+        face, ascent, descent, _ = _hook_face(font_name)
+        check("hook resolves legacy font family", face == ("Montserrat ExtraBold" if font_name == "Montserrat" else "Arial"))
+        if font_name == "Montserrat":
+            check("hook uses libass Windows font height", ascent + descent == 1562)
+        font_dir = str(Path(_hook_font(font_name).path).parent).replace("\\", "/").replace(":", r"\:")
+        for shape in ("box", "block"):
+            for align in ("left", "center", "right"):
+                for radius in (0, .5):
+                    settings = {**base, "enabled": True, "font": font_name, "shape": shape,
+                                "align": align, "radius": radius, "size": 89, "y": .5,
+                                "color": "#000000", "box": "#FDDD3F", "box_opacity": .52}
+                    text = "Isi kulkas ini ternyata\nbisa diminum"
+                    build_ass([], path, 0, 2, hook=text, hook_style=settings)
+                    body = path.read_text()
+                    check(f"hook radius ASS {shape}/{align}/{radius}",
+                          (" b " in body) == bool(radius) and f"Style: Hook,{face}," in body)
+                    ass_file = str(path).replace("\\", "/").replace(":", r"\:")
+                    image = path.with_suffix(".png")
+                    subprocess.run([find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "color=white:s=1080x1920:d=1",
+                                    "-vf", f"ass=filename='{ass_file}':fontsdir='{font_dir}'", "-ss", "0.5",
+                                    "-frames:v", "1", "-y", str(image)], check=True, capture_output=True, creationflags=CREATE_NO_WINDOW)
+                    _, boxes = _hook_layout(text, settings, 1080, 1920)
+                    with Image.open(image) as frame:
+                        rgb = frame.convert("RGB")
+                        ink = [(x, y) for y in range(800, 1120) for x in range(1080) if max(rgb.getpixel((x, y))) < 80]
+                        check(f"hook actual font ink inside background {shape}/{align}/{radius}", ink and
+                              all(any(a <= x <= c and b <= y <= d for a, b, c, d in boxes) for x, y in ink))
+                        a, b, c, d = boxes[0]
+                        corner = rgb.getpixel((int(a) + 1, int(b) + 1))
+                        check(f"hook rounded pixel corner {shape}/{align}/{radius}", (min(corner) > 245) == bool(radius))
+        preview = r'''
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("clipx/static/core.js", "utf8");
+const body = source.slice(source.indexOf("const HOOK_DEFAULT"), source.indexOf("// 429 ="));
+const contexts = [];
+function context() {
+  const c = { rectangles: [], texts: [], scale() {}, translate() {}, beginPath() {}, fill() {},
+    measureText(text) { return {width: text.length * 12, actualBoundingBoxLeft: 4, actualBoundingBoxRight: text.length * 12 + 6,
+      actualBoundingBoxAscent: 65, actualBoundingBoxDescent: 12, fontBoundingBoxAscent: 80, fontBoundingBoxDescent: 20}; },
+    roundRect(...args) { this.rectangles.push(args); }, fillText(text,x,y) { this.texts.push({text,x,y,font:this.font}); }, strokeText() {} };
+  contexts.push(c); return c;
+}
+const document = {fonts:{check:()=>true}, createElement() { const c = context(); return {tagName:"CANVAS",style:{},getContext:()=>c}; }};
+const {paintHook} = new Function("document", body + ";return {paintHook};")(document);
+for (const shape of ["box", "block"]) for (const align of ["left", "center", "right"]) for (const radius of [0, .6]) {
+  const node = {style:{},parentElement:{clientWidth:1080},replaceChildren(canvas){this.firstElementChild=canvas;}};
+  paintHook(node,{font:"Montserrat",shape,align,radius,size:89,padding:.08},"Isi kulkas ini ternyata\nbisa diminum",1);
+  const c = contexts.at(-1);
+  assert.equal(c.rectangles.length,shape==="block"?1:2);
+  assert.ok(c.rectangles.every(([x,y,w,h,r])=>r===Math.min(w,h)/2*radius));
+  for (const t of c.texts) {
+    assert.ok(t.font.includes('"Montserrat", "Arial Black", sans-serif'));
+    assert.ok(c.rectangles.some(([x,y,w,h])=>t.x-4>=x && t.x+t.text.length*12+6<=x+w && t.y-65>=y && t.y+12<=y+h));
+  }
+}
+console.log("hook canvas ink bounds, shared font stack, roundRect ok");
+'''
+        result = subprocess.run(["node", "-e", preview], capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
+        check("hook canvas preview containment and radius", result.returncode == 0, result.stderr)
+
+
+def test_style_presets() -> None:
+    print("style presets")
+    import hashlib
+    from clipx.captions import DEFAULT_STYLE, _style, _hook_layout, _hook_drawing
+    from clipx.config import BRANDING_DEFAULTS, validate_branding
+    script = r'''
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("clipx/static/core.js", "utf8");
+const pure = source.split("// <preset-pure>")[1].split("// </preset-pure>")[0];
+const {STYLE_PRESETS, presetPatch, applyPreset, validatePresetStyle, captionWordPreview, typewriterText} = new Function(pure + ";return {STYLE_PRESETS,presetPatch,applyPreset,validatePresetStyle,captionWordPreview,typewriterText};")();
+const result = {};
+for (const [kind, presets] of Object.entries(STYLE_PRESETS)) {
+  result[kind] = presets.map(preset => {
+    const words = {7:{color:"#FFAABB"}}, current = {position:.67,x:.21,words};
+    const merged = applyPreset(kind,current,preset);
+    assert.equal(merged.position,.67); assert.equal(merged.x,.21); assert.strictEqual(merged.words,words);
+    const patch = presetPatch(kind,preset); assert(validatePresetStyle(kind,patch),preset.id);
+    return {id:preset.id,patch};
+  });
+}
+assert.equal(presetPatch("caption","handwritten",["Segoe Print"]).font,"Segoe Print");
+assert.throws(()=>presetPatch("caption","handwritten",[]));
+assert.equal(captionWordPreview(presetPatch("caption","highlight"),{},true).background,"#237A57");
+assert.equal(captionWordPreview(presetPatch("caption","neon"),{},true).color,"transparent");
+assert.equal(typewriterText("Hello",.4,1),"Hel");
+const editor = fs.readFileSync("clipx/static/editor.js", "utf8");
+const historyLabel = new Function(editor.slice(editor.indexOf("function historyLabel"),editor.indexOf("// Keep unchanged prefix/suffix")) + ";return historyLabel;")();
+assert.equal(historyLabel("pstyle:font,case:bold:preset:Clean"),"Preset Clean");
+assert.equal(historyLabel("hook-preset:Sticker"),"Hook preset Sticker");
+assert(editor.includes('setStyle(patch, undefined, ":preset:" + preset.name)'));
+assert(editor.includes('setHook(patch, undefined, "hook-preset:" + preset.name)'));
+const update = editor.slice(editor.indexOf("  const updateTypewriter ="),editor.indexOf("  const drawCaption ="));
+const span = {firstChild:{data:"H"}};
+const updateTypewriter = new Function("typeSpan","typewriterText", "let typeText='Hello', typeStart=0, typeDuration=1;" + update + ";return updateTypewriter;")(span,typewriterText);
+updateTypewriter(.4); assert.equal(span.firstChild.data,"Hel");
+assert(!/createElement|replaceChildren|textContent\s*=/.test(update));
+console.log(JSON.stringify(result));
+'''
+    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
+    check("preset JS validates and preserves position x word overrides", result.returncode == 0, result.stderr)
+    presets = json.loads(result.stdout)
+    words = [{"w": "Make", "s": 0, "e": .45, "i": 0}, {"w": "it", "s": .5, "e": .8, "i": 1},
+             {"w": "count", "s": .85, "e": 1.3, "i": 2}]
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "preset.ass"
+        for item in presets["caption"]:
+            style = {**DEFAULT_STYLE, **item["patch"]}
+            check("caption preset validates " + item["id"], bool(_style(style)))
+            build_ass(words, path, 0, 2, style=style, size=(180, 320))
+            body = path.read_text()
+            if item["id"] == "highlight": check("active box ASS style and reset", "Style: CapBox," in body and r"\rCapBox" in body)
+            if item["id"] == "karaoke": check("active colour ASS", r"\c&H66D1FF&" in body)
+            if item["id"] == "neon": check("neon transparent fill ASS", r"\1a&HFF&" in body)
+            if item["id"] == "typewriter":
+                events = caption_events(words, 0, 2, style=style)
+                check("typewriter reveals letters", len(events) == 11 and events[0].text.endswith("M"))
+        build_ass(words, path, 0, 2, style={"max_words": 3, "animation": "type"},
+                  hook="Legacy hook", hook_style={"enabled": True})
+        check("legacy ASS byte identical", hashlib.sha256(path.read_bytes()).hexdigest() ==
+              "16b6575aef3e53d000c9a698d5f50a8cc426d7a001fde25635c3dce70826a69c")
+        for item in presets["hook"]:
+            style = {**BRANDING_DEFAULTS["hook"], **item["patch"], "enabled": True}
+            validate_branding({"hook": style})
+            check("hook preset validates " + item["id"], True)
+            build_ass([], path, 0, 2, hook="Worth a watch", hook_style=style, size=(180, 320))
+            body = path.read_text()
+            if item["id"] == "sticker": check("sticker rotation ASS", r"\frz-3" in body)
+            if item["id"] == "bubble":
+                boxes = _hook_layout("Hi", style, 180, 320)[1]
+                check("bubble tail ASS drawing", r"\p1}" in body and " m " in _hook_drawing(boxes, style, 320 / 1920))
+            if item["id"] == "banner": check("banner full width ASS", _hook_layout("Hi", style, 180, 320)[1][0][0::2] == (0, 180))
+            if item["id"] == "marker":
+                a, b, c, d = _hook_layout("Hi", style, 180, 320)[1][0]
+                check("marker underline ASS drawing", r"\p1}" in body and abs(d - b - style["size"] * 320 / 1920 * .23) < .001)
+            render = subprocess.run([find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=8:d=2",
+                                     "-vf", "ass=preset.ass", "-f", "null", "-"], cwd=directory,
+                                    capture_output=True, creationflags=CREATE_NO_WINDOW)
+            check("hook preset CPU render " + item["id"], render.returncode == 0, render.stderr.decode(errors="replace"))
+        for style in ({"active_mode": "bad"}, {"fill": "no"}, {"font_fallbacks": ["bad,font"]}, {"shadow_blur": float("inf")}):
+            try:
+                _style(style)
+            except ValueError:
+                check("caption rejects invalid preset field " + next(iter(style)), True)
+            else:
+                check("caption rejects invalid preset field " + next(iter(style)), False)
 
 
 def test_face_expression() -> None:
@@ -188,6 +1192,30 @@ def test_project_api() -> None:
         with patch.object(config, "APP_DIR", root), patch.object(web, "APP_DIR", root), \
              patch.object(project, "PROJECTS_DIR", root / "projects"), \
              TestClient(web.app, base_url="http://127.0.0.1") as client:
+            settings = client.get("/api/config").json()
+            check("keyboard registry and defaults", settings["shortcuts"] == config.SHORTCUTS and settings["keybindings"] == {})
+            keys = {"save": "Ctrl+Shift+S", "split": "Alt+X", "delete": ""}
+            response = client.put("/api/settings/keyboard", json=keys)
+            check("keyboard override save", response.status_code == 200 and response.json()["keybindings"] == keys)
+            check("keyboard override disk round-trip", json.loads((root / "keyboard.json").read_text()) == keys and config.load_keybindings() == keys)
+            check("keyboard override config round-trip", client.get("/api/config").json()["keybindings"] == keys)
+            for invalid in ({"unknown": "Ctrl+S"}, {"save": 1}, {"save": None}, {"save": []},
+                            {"save": "X" * 41}, {"save": "Ctrl+"}, {"save": "Ctrl+Ctrl+S"},
+                            {"save": "Shift+Ctrl+S"}, {"save": "Ctrl+s"}, {"save": "Escape"},
+                            {"save": "Ctrl+S\n"}, {"save": "Ctrl+Z"}, {"save": "X", "split": "X"}):
+                check("keyboard rejects " + repr(invalid), client.put("/api/settings/keyboard", json=invalid).status_code == 400)
+            check("keyboard rejects non-object", client.put("/api/settings/keyboard", json=["Ctrl+S"]).status_code == 422)
+            check("keyboard invalid update preserves saved bindings", config.load_keybindings() == keys)
+            replaced = {"save": "Ctrl+Z", "undo": ""}
+            check("keyboard explicit conflict replacement", client.put("/api/settings/keyboard", json=replaced).status_code == 200)
+            check("keyboard reset all", client.put("/api/settings/keyboard", json={}).status_code == 200 and config.load_keybindings() == {})
+            for combo in ("Ctrl+Alt+Shift+F12", "Comma", "Space", "Ctrl+Backslash"):
+                check("keyboard accepts " + combo, client.put("/api/settings/keyboard", json={"save": combo, "frame_prev": "", "play": ""}).status_code == 200)
+            (root / "keyboard.json").write_text("{bad JSON", encoding="utf-8")
+            check("keyboard corrupt file defaults", config.load_keybindings() == {})
+            project._write_json(root / "keyboard.json", {"save": "Ctrl+Z"})
+            check("keyboard conflicting file defaults", config.load_keybindings() == {})
+            client.put("/api/settings/keyboard", json={})
             check("branding global defaults", client.get("/api/branding").json()["watermark"]["x"] == .95)
             response = client.put("/api/branding", json={"watermark": {"enabled": True, "path": str(logo)}})
             check("branding global atomic save", response.status_code == 200 and (root / "branding.json").is_file())
@@ -202,6 +1230,8 @@ def test_project_api() -> None:
             response = client.get(f"/api/projects/{pid}").json()
             check("project exposes branding", response["branding"] == {"watermark": {"x": .2}} and
                   response["branding_effective"]["watermark"]["x"] == .2)
+            check("old clip without hook score loads", "hook_score" not in response["clips"][0] and
+                  "hook_score" not in project.load(pid)["clips"][0])
             response = client.post(f"/api/projects/{pid}/clips/{cid}/duplicate")
             duplicated = response.json()
             check("duplicate new id and title", response.status_code == 200 and duplicated["id"] != cid and
@@ -240,27 +1270,47 @@ def test_project_api() -> None:
                   json={"description": "d" * 2201}).status_code == 422)
             response = client.patch(f"/api/projects/{pid}/clips/{cid}", json={"hook": "h" * 120, "description": "keep"})
             check("PATCH hook valid limit", response.status_code == 200 and len(response.json()["hook"]) == 120)
+            from clipx.hook import score as score_hook
+            check("PATCH hook computes and persists score", response.json()["hook_score"] == score_hook("h" * 120) and
+                  project.load(pid)["clips"][0]["hook_score"] == response.json()["hook_score"])
+            changed_hook = "Why do your videos die at 30 seconds?"
+            response = client.patch(f"/api/projects/{pid}/clips/{cid}", json={"hook": changed_hook})
+            check("PATCH hook recomputes score", response.status_code == 200 and
+                  response.json()["hook_score"] == score_hook(changed_hook) and
+                  response.json()["hook_score"] != score_hook("h" * 120))
+            response = client.patch(f"/api/projects/{pid}/clips/{cid}", json={"description": "keep"})
+            check("PATCH description preserves hook score", response.json()["hook_score"] == score_hook(changed_hook))
+            for empty in ("", "   "):
+                response = client.patch(f"/api/projects/{pid}/clips/{cid}", json={"hook": empty})
+                check("PATCH empty hook drops score " + repr(empty), response.status_code == 200 and
+                      "hook_score" not in response.json() and "hook_score" not in project.load(pid)["clips"][0])
             project.update(pid, lambda p: p.update(language="en", options={"title_language": "Indonesian"}))
             project.update(pid, lambda p: p["clips"][0].update(words={"en": [
                 {"w": "outside", "s": 8, "e": 9}, {"w": "manual", "s": 1, "e": 2}]}))
             from clipx import llm
             def hook_chat(settings, messages, timeout=None, cancel=None):
                 assert timeout == 60
-                prompt = json.loads(messages[-1]["content"])
+                prompt = json.loads(messages[1]["content"])
                 assert prompt["transcript"] == "manual" and prompt["language"] == "Indonesian"
                 return '{"hook":"Fresh hook","description":"Fresh description #Test #Video #Shorts"}'
             with patch.object(llm, "chat", side_effect=hook_chat):
                 response = client.post(f"/api/projects/{pid}/clips/{cid}/hook", json={"fields": ["hook"]})
             check("hook endpoint uses manual words and selected field", response.status_code == 200 and
                   response.json()["hook"] == "Fresh hook" and response.json()["description"] == "keep")
+            check("hook endpoint returns and persists score", response.json()["hook_score"] == score_hook("Fresh hook") and
+                  project.load(pid)["clips"][0]["hook_score"] == response.json()["hook_score"])
+            with patch.object(llm, "chat", return_value='{"hook":"ignored","description":"new caption"}'):
+                response = client.post(f"/api/projects/{pid}/clips/{cid}/hook", json={"fields": ["description"]})
+            check("description-only regeneration scores retained hook", response.json()["hook"] == "Fresh hook" and
+                  response.json()["hook_score"] == score_hook("Fresh hook"))
             project.update(pid, lambda p: p["clips"][0].pop("words"))
             project._write_json(root / "projects" / pid / "transcript.json", {"segments": [{"words": [
                 {"w": "transcript", "s": 1, "e": 2}, {"w": "outside", "s": 5, "e": 6}]}]})
-            with patch.object(llm, "chat", return_value='{}') as hook_call:
+            with patch.object(llm, "chat", return_value='[{"hook":"Original","description":""}]') as hook_call:
                 response = client.post(f"/api/projects/{pid}/clips/{cid}/hook")
             check("hook default fields and transcript fallback", response.status_code == 200 and
-                  response.json()["hook"] == "Original" and response.json()["description"] == "" and
-                  json.loads(hook_call.call_args.args[1][-1]["content"])["transcript"] == "transcript")
+                  response.json()["hook"] == "Fresh hook" and response.json()["description"] == "" and
+                  json.loads(hook_call.call_args.args[1][1]["content"])["transcript"] == "transcript")
             with patch.object(llm, "chat", side_effect=RuntimeError("test LLM error")):
                 response = client.post(f"/api/projects/{pid}/clips/{cid}/hook", json={})
             check("hook LLM failure is 502", response.status_code == 502 and "test LLM error" in response.text)
@@ -432,6 +1482,19 @@ def test_desktop_drop() -> None:
     from clipx import desktop
     tree = ast.parse(Path(desktop.__file__).read_text(encoding="utf-8"))
     main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+    # Exercise the actual nested dialog without starting pywebview or a server.
+    dialog = next(node for node in ast.walk(main) if isinstance(node, ast.FunctionDef) and node.name == "dialog")
+    binding = ast.parse("def bind_dialog(window, webview):\n    last_sound_dir = None\n").body[0]
+    binding.body.extend([dialog, ast.parse("return dialog").body[0]])
+    namespace = vars(desktop).copy()
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[binding], type_ignores=[])), "desktop-dialog", "exec"), namespace)
+    window = MagicMock()
+    window.create_file_dialog.return_value = [str(Path(os.environ["CLIPX_HOME"]) / "sound.wav")]
+    open_dialog = namespace["bind_dialog"](window, MagicMock())
+    with patch.object(desktop.Path, "is_dir", return_value=False):
+        for kind in ("sfx", "outro"):
+            check("desktop dialog kind resolves " + kind, open_dialog(kind).endswith("sound.wav") and
+                  bool(window.create_file_dialog.call_args.kwargs["file_types"]))
     factory = ast.parse("def bind(window, closing):\n    body = None\n").body[0]
     factory.body.extend(node for node in main.body if isinstance(node, ast.FunctionDef) and
                         node.name in {"loaded", "dropped"})
@@ -780,6 +1843,7 @@ def test_timeline_media_export() -> None:
         with patch.object(project, "PROJECTS_DIR", root / "projects"), patch.object(config, "APP_DIR", root), \
              TestClient(web.app, base_url="http://127.0.0.1") as client:
             p = project.create(source, str(source), name="Export project")
+            check("new project persists caption and post defaults", p["style"] == {"max_words": 1, "case": "as"} and p["post_tags"] == [] and p["post_source"] == [])
             pid, cid = p["id"], "abc123def456"
             clip = {"id": cid, "start": .5, "end": 2, "title": "Media", "crop": {"mode": "blur"}, "style": None}
             project.update(pid, lambda p: p.update(clips=[clip], language="en", languages=["en"]))
@@ -1090,46 +2154,15 @@ def test_background() -> None:
         root = Path(folder)
         source = root / "green.mp4"
         subprocess.run([config.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i",
-            "color=c=0x00ff00:s=160x90:r=30:d=0.6,drawbox=x=60:y=20:w=40:h=50:color=red:t=fill",
+            "color=c=0x00ff00:s=160x90:r=30:d=1.6,drawbox=x=60:y=20:w=40:h=50:color=red:t=fill",
             "-c:v", "libx264", str(source)], check=True, timeout=30, creationflags=CREATE_NO_WINDOW)
         info = probe(source)
-        value = background.settings({"enabled": True, "chroma": {"enabled": True, "strength": 50}, "fill_color": "#0000ff"})
         pid, cid = "abc123def456", "def456abc123"
         project._write_json(root / "projects" / pid / "project.json", {"id": pid, "updated": "2026-01-01",
             "status": "ready", "renders": [], "source": {"path": str(source), "duration": .6, "width": 160, "height": 90},
             "clips": [{"id": cid, "start": 0, "end": .6, "title": "Green"}]})
         with patch.object(project, "PROJECTS_DIR", root / "projects"), patch.object(web, "APP_DIR", root), \
              patch.object(background, "APP_DIR", root), TestClient(web.app, base_url="http://127.0.0.1") as client:
-            invalid = [{"enabled": 1}, {"auto": {"model": "bad"}}, {"custom": {"size": 101}},
-                {"chroma": {"shrink": 21}}, {"chroma": {"color": "bad"}}, {"fill_color": "auto"},
-                {"custom": {"strokes": [{"mode": "keep", "size": .1, "pts": [[2, 0]]}]}},
-                {"custom": {"strokes": [{"mode": "erase", "size": .1, "pts": [[0, 0]]}] * 201}},
-                {"custom": {"strokes": [{"mode": "keep", "size": .1, "pts": [[0, 0]] * 2001}]}}]
-            for bad in invalid:
-                check("invalid bg_remove rejected", client.patch(f"/api/projects/{pid}/clips/{cid}",
-                      json={"bg_remove": bad}).status_code == 400)
-            dirty = copy.deepcopy(value)
-            dirty["extra"] = dirty["chroma"]["extra"] = 1
-            response = client.patch(f"/api/projects/{pid}/clips/{cid}", json={"bg_remove": dirty})
-            check("bg_remove strips unknown keys", response.status_code == 200 and response.json()["bg_remove"] == value)
-            for view in ("result", "matte"):
-                response = client.get(f"/api/projects/{pid}/clips/{cid}/bgframe?t=0.1&view={view}")
-                with Image.open(io.BytesIO(response.content)) as image:
-                    check(f"bgframe {view} PNG", response.status_code == 200 and image.format == "PNG" and
-                          image.height <= 720 and image.mode == ("RGBA" if view == "result" else "L"))
-            import time
-            started = time.monotonic()
-            with patch.object(background, "frames", return_value=(frame for frame in [])):
-                response = client.get(f"/api/projects/{pid}/clips/{cid}/bgframe?t=0.599&view=result")
-            check("bgframe no last frame errors quickly", response.status_code == 400 and
-                  response.json()["detail"] == "no frame at t" and time.monotonic() - started < 3)
-            slots = [web._media_slots.acquire(blocking=False) for _ in range(3)]
-            try:
-                check("bgframe no-frame releases all slots", all(slots))
-            finally:
-                for acquired in slots:
-                    if acquired:
-                        web._media_slots.release()
             response = client.post(f"/api/projects/{pid}/clips/{cid}/track-face", json={"box": {"x": .3, "y": .1, "w": .4, "h": .7}})
             keys = response.json().get("keys", [])
             check("marked face track endpoint", response.status_code == 200 and len(keys) <= 600 and
@@ -1165,71 +2198,89 @@ def test_background() -> None:
                 except background.Cancelled:
                     check("model download cancel cleans part", not list((root / "models").glob("*.part")))
             check("unknown model download rejected", client.post("/api/models/missing/download").status_code == 404)
-        for container in ("webm", "mov", "mp4"):
-            output = root / f"keyed.{container}"
-            with patch.object(reframe, "render", wraps=reframe.render) as rendered:
-                reframe.render_clip(source, info, {"start": 0, "end": .6}, [], output, captions=False,
-                                    size=(160, 90), bg_remove=value, container=container)
-            if container == "mp4":
-                check("opaque matte output does not force yuva", "format=yuva" not in rendered.call_args.args[4])
-            raw = subprocess.run([config.ffprobe(), "-v", "error", "-show_streams", "-of", "json", str(output)],
-                                 capture_output=True, check=True, timeout=30, creationflags=CREATE_NO_WINDOW)
-            stream = json.loads(raw.stdout)["streams"][0]
-            args = [config.ffmpeg(), "-v", "error"] + (["-c:v", "libvpx-vp9"] if container == "webm" else [])
-            raw = subprocess.run([*args, "-i", str(output), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"],
-                                 capture_output=True, check=True, timeout=30, creationflags=CREATE_NO_WINDOW)
-            pixels = np.frombuffer(raw.stdout, np.uint8).reshape(90, 160, 4)
-            if container != "mp4":
-                check(f"chroma {container} transparent alpha", pixels[5, 5, 3] < 20 and pixels[40, 80, 3] > 230 and
-                      (stream["pix_fmt"].startswith("yuva") or stream.get("tags", {}).get("alpha_mode") == "1"))
-            else:
-                check("transparent mp4 fills colour", pixels[5, 5, 2] > 220 and pixels[5, 5, 0] < 30)
-            check(f"background {container} temp cleanup", not list(root.glob("fonts-*")))
-        circle = root / "keyed-circle.webm"
+            def extend(p):
+                p["source"]["duration"] = 1.6
+                p["clips"][0]["end"] = 1.6
+            project.update(pid, extend)
+            box = {"x": .25, "y": 0, "w": .5, "h": 1}
+            url = f"/api/projects/{pid}/clips/{cid}/cutout"
+            check("cutout rejects invalid box", client.post(url, json={"box": {**box, "x": 2}}).status_code == 400)
+            check("cutout rejects unknown model", client.post(url, json={"box": box, "model": "missing"}).status_code == 422)
+            background.model_path("fast").parent.mkdir(exist_ok=True)
+            def auto_download(model, cancel, progress):
+                progress(.5)
+                background.model_path(model).touch()
+            with patch.object(background, "_segment", side_effect=lambda rgb, *args: (rgb[:, :, 0] > rgb[:, :, 1]).astype(np.float32)), \
+                 patch.object(background, "cutout", wraps=background.cutout) as build, \
+                 patch.object(background, "download", side_effect=auto_download) as download:
+                response = client.post(url, json={"box": box, "x": .4, "y": .6, "w": .5})
+                check("cutout job accepted", response.status_code == 200, response.text)
+                web._queue.join()
+                job = client.get(f"/api/jobs/{response.json()['job']['id']}").json()
+                check("cutout automatically downloads missing model inside job", download.call_count == 1 and job["status"] == "done")
+                layer = project.load(pid)["clips"][0]["overlays"][0]
+                check("cutout job adds video overlay with timing metadata", job["status"] == "done" and layer["kind"] == "video"
+                    and layer["src_in"] == 0 and layer["cutout"]["start"] == 0 and layer["cutout"]["end"] == 1.6
+                    and Path(layer["path"]).parent.name == "cutouts" and layer["mute"] and job["result"]["overlay"]["id"] == layer["id"])
+                response = client.post(url, json={"box": box, "overlay_id": layer["id"]})
+                web._queue.join()
+                check("cutout identical range box model reuses cache", build.call_count == 1 and
+                    client.get(f"/api/jobs/{response.json()['job']['id']}").json()["status"] == "done")
+                response = client.patch(f"/api/projects/{pid}/clips/{cid}", json={"cuts": [[.2, .3]],
+                    "overlays": [{**layer, "end": 1.5}]})
+                check("cutout metadata stays stale after cuts change", response.status_code == 200 and
+                    response.json()["overlays"][0]["cutout"]["cuts"] == [])
+                response = client.post(url, json={"box": box, "overlay_id": layer["id"]})
+                web._queue.join()
+                rebuilt = project.load(pid)["clips"][0]["overlays"][0]
+                check("cutout rebuild changes cache and aligns output time", build.call_count == 2 and rebuilt["path"] != layer["path"]
+                    and rebuilt["cutout"]["cuts"] == [[.2, .3]] and rebuilt["src_in"] == 0 and abs(rebuilt["end"] - 1.5) < 1e-6
+                    and rebuilt["x"] == .4 and rebuilt["y"] == .6 and abs(probe(Path(rebuilt["path"])).duration - 1.5) < .07)
+                layers = [{**rebuilt, "id": f"video{i}a"} for i in range(3)]
+                client.patch(f"/api/projects/{pid}/clips/{cid}", json={"overlays": layers})
+                check("cutout enforces existing three-video limit", client.post(url, json={"box": box}).status_code == 400)
+            client.patch(f"/api/projects/{pid}/clips/{cid}", json={"overlays": []})
+            background.model_path("fast").unlink()
+            with patch.object(background, "download", side_effect=OSError("network unavailable")):
+                response = client.post(url, json={"box": {**box, "x": .2}})
+                web._queue.join()
+                job = client.get(f"/api/jobs/{response.json()['job']['id']}").json()
+                check("cutout download error gives reason and retry", job["status"] == "error" and
+                      "network unavailable" in job["error"] and "retry Build cutout" in job["error"])
+            check("export preview endpoint removed", client.post(f"/api/projects/{pid}/clips/{cid}/preview", json={"time": .1}).status_code == 404)
         full = {"x": 0, "y": 0, "w": 1, "h": 1}
-        reframe.render_clip(source, info, {"start": 0, "end": .6}, [], circle, captions=False, size=(160, 90),
-            bg_remove=value, export={"container": "webm", "codec": "vp9"}, mode="layout", layout={
-                "panes": [{"src": full, "dst": full, "shape": "circle"}]})
-        raw = subprocess.run([config.ffmpeg(), "-v", "error", "-c:v", "libvpx-vp9", "-i", str(circle),
-            "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], capture_output=True,
-            check=True, timeout=30, creationflags=CREATE_NO_WINDOW)
-        pixels = np.frombuffer(raw.stdout, np.uint8).reshape(90, 160, 4)
-        check("pane shape mask preserves background matte alpha", pixels[8, 80, 3] < 64 and pixels[40, 80, 3] > 230,
-              str((pixels[8, 80].tolist(), pixels[40, 80].tolist())))
-        for mode in ("blur", "free"):
-            output = root / f"alpha-{mode}.webm"
-            with patch.object(reframe, "render", wraps=reframe.render) as rendered:
-                reframe.render_clip(source, info, {"start": 0, "end": .6}, [], output, captions=False,
-                    size=(90, 160), bg_remove=value, export={"container": "webm", "codec": "vp9"}, mode=mode)
-            raw = subprocess.run([config.ffmpeg(), "-v", "error", "-c:v", "libvpx-vp9", "-i", str(output),
-                "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], capture_output=True,
-                check=True, timeout=30, creationflags=CREATE_NO_WINDOW)
-            pixels = np.frombuffer(raw.stdout, np.uint8).reshape(160, 90, 4)
-            check(f"{mode} alpha background graph renders", pixels[2, 2, 3] < 64 and
-                  ":format=auto,fps=" in rendered.call_args.args[4])
-        captioned = root / "alpha-caption.mov"
-        reframe.render_clip(source, info, {"start": 0, "end": .6}, [{"w": "TEST", "s": 0, "e": .5}], captioned,
-            size=(320, 180), bg_remove=value, export={"container": "mov", "codec": "prores4444"},
-            style={"font": "Arial", "size": 200, "position": .8, "outline": 0, "shadow": 0, "animation": "none",
-                   "color": "#FFFFFF", "active_color": "#FFFFFF"})
-        raw = subprocess.run([config.ffmpeg(), "-v", "error", "-ss", "0.2", "-i", str(captioned),
-            "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], capture_output=True,
-            check=True, timeout=30, creationflags=CREATE_NO_WINDOW)
-        pixels = np.frombuffer(raw.stdout, np.uint8).reshape(180, 320, 4)
-        white = (pixels[135:, :, :3].min(axis=2) > 220) & (pixels[135:, :, 3] == 255)
-        check("caption pixels opaque in alpha export", bool(white.any()))
         rgba = np.zeros((90, 160, 4), np.uint8)
-        rgba[:, :, 3] = 128
-        custom = background.settings({"enabled": True, "custom": {"enabled": True, "strokes": [
-            {"mode": "keep", "size": .15, "pts": [[.25, .5]]},
-            {"mode": "erase", "size": .15, "pts": [[.75, .5]]}]}})
-        matte = background.matte_frame(rgba, custom, background.stroke_layers((160, 90), custom["custom"]))
-        check("custom strokes keep and erase matte", matte[45, 40] == 255 and matte[45, 120] == 0 and matte[1, 1] == 128)
-        with patch.object(background, "_stroke_layers", wraps=background._stroke_layers) as strokes:
-            custom["custom"]["feather"] = 23
-            first = background.stroke_layers((160, 90), custom["custom"])
-            second = background.stroke_layers((160, 90), custom["custom"])
-            check("stroke layers single-entry cache", first is second and strokes.call_count == 1 and not first[0].flags.writeable)
+        legacy = root / "legacy.mp4"
+        reframe.render_clip(source, info, {"start": 0, "end": .6, "bg_remove": {"enabled": True, "auto": "invalid old data"}}, [], legacy,
+                            captions=False, size=(160, 90))
+        check("legacy clip background key ignored during render", legacy.is_file() and probe(legacy).duration > .5)
+        cutout = root / "person.webm"
+        with patch.object(background, "_segment", side_effect=lambda rgb, *args: (rgb[:, :, 0] > rgb[:, :, 1]).astype(np.float32)):
+            background.cutout(source, 0, .6, (160, 90), full, cutout)
+        overlay = {"id": "cutout123", "kind": "video", "path": str(cutout), "start": 0, "end": .6,
+                   "src_in": 0, "x": .5, "y": .5, "w": 1, "mute": True}
+        base = root / "blue.mp4"
+        subprocess.run([config.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=160x90:r=30:d=0.6",
+            "-c:v", "libx264", str(base)], check=True, timeout=30, creationflags=CREATE_NO_WINDOW)
+        output = root / "composite.mp4"
+        reframe.render_clip(base, probe(base), {"start": 0, "end": .6, "overlays": [overlay]}, [], output, captions=False, size=(160, 90))
+        raw = subprocess.run([config.ffmpeg(), "-v", "error", "-i", str(output), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+            capture_output=True, check=True, timeout=30, creationflags=CREATE_NO_WINDOW)
+        pixels = np.frombuffer(raw.stdout, np.uint8).reshape(90, 160, 3)
+        check("VP9 cutout transparent pixels show base video", pixels[5, 5, 2] > 200 and pixels[5, 5, 0] < 40 and pixels[40, 80, 0] > 200)
+        trimmed = root / "trimmed.webm"
+        with patch.object(background, "_segment", side_effect=lambda rgb, *args: np.ones(rgb.shape[:2], np.float32)):
+            background.cutout(source, .3, 1.6, (160, 90), {"x": .25, "y": 0, "w": .5, "h": 1}, trimmed, cuts=[[.6, .8]])
+        trimmed_info = probe(trimmed)
+        check("cutout nonzero source start and cuts use output seconds", trimmed_info.width == 80 and trimmed_info.height == 90
+              and abs(trimmed_info.duration - 1.1) < .07)
+        cancelled = root / "cancel.webm"
+        cancel = threading.Event()
+        with patch.object(background, "_segment", return_value=np.ones((90, 160), np.float32)):
+            try:
+                background.cutout(source, 0, .6, (160, 90), full, cancelled, cancel=cancel, progress=lambda f: cancel.set())
+            except background.Cancelled:
+                check("cutout cancel cleans partial file", not cancelled.exists() and not list(root.glob("*.partial.webm")))
         from types import SimpleNamespace
         from unittest.mock import MagicMock
         session = MagicMock()
@@ -1270,14 +2321,6 @@ def test_background() -> None:
             reframe.layout_settings(bad_track)
         except ValueError:
             check("tracked pane key cap validated", True)
-        cancel = threading.Event()
-        def stop(f):
-            cancel.set()
-        try:
-            reframe.render_clip(source, info, {"start": 0, "end": .6}, [], root / "cancel.mp4", captions=False,
-                size=(160, 90), bg_remove=value, cancel=cancel, on_progress=stop)
-        except background.Cancelled:
-            check("matte cancellation temp cleanup", not list(root.glob("fonts-*")) and not (root / "cancel.mp4").exists())
 
 
 def test_export_settings() -> None:
@@ -1285,6 +2328,9 @@ def test_export_settings() -> None:
     from clipx import config, project, reframe, web
     from clipx import export as exports
     from fractions import Fraction
+    check("export resolution accepts 720", exports.settings({"resolution": "720"})["resolution"] == "720")
+    check("missing export resolution defaults to 1080", exports.settings()["resolution"] == "1080" and
+          exports.settings({})["resolution"] == "1080")
     with tempfile.TemporaryDirectory(prefix="clipx-export-") as folder:
         root = Path(folder)
         source = root / "source.mp4"
@@ -1302,7 +2348,7 @@ def test_export_settings() -> None:
             {"ten_bit": True}, {"ten_bit": 1}, {"fps": 29}, {"fps": True}, {"bitrate": 201},
             {"bitrate": 0}, {"dest": "relative"}, {"dest": str(root / "missing")}, {"dest": str(source)},
             {"dest": str(root / "..")}, {"name": "../escape"}, {"name": "x\\escape"}, {"name": "C:escape"},
-            {"name": ".."}, {"name": "NUL"}, {"name": "x" * 81}]
+            {"name": ".."}, {"name": "NUL"}, {"name": "x" * 81}, {"resolution": "480"}]
         with patch.object(project, "PROJECTS_DIR", root / "projects"), patch.object(web, "APP_DIR", root), \
              TestClient(web.app, base_url="http://127.0.0.1") as client:
             for value in invalid:
@@ -1323,6 +2369,17 @@ def test_export_settings() -> None:
                 "export": {"container": "mov", "codec": "prores4444", "fps": 30}, "formats": ["9:16", "1:1"]}).json()
             check("prores estimate scales pixels and fps", len(estimate["clips"]) == 2 and
                   estimate["clips"][0]["bytes"] > estimate["clips"][1]["bytes"] > 1_000_000)
+            estimate = client.post(f"/api/projects/{pid}/estimate", json={"clips": [cid],
+                "export": {"container": "mov", "codec": "prores4444", "fps": 30, "resolution": "720"},
+                "formats": ["9:16", "1:1", "16:9"]}).json()
+            check("720 prores estimate uses final dimensions and pixels", [(c["width"], c["height"]) for c in estimate["clips"]] ==
+                  [(720, 1280), (720, 720), (1280, 720)] and estimate["clips"][0]["bytes"] ==
+                  round((330 * 720 * 1280 / (1080 * 1920) + .192) * 1e6 * .4 / 8))
+            estimate = client.post(f"/api/projects/{pid}/estimate", json={"clips": [cid], "formats": ["source"],
+                "export": {"container": "mov", "codec": "prores4444", "fps": 30, "resolution": "720"}}).json()
+            check("source estimate ignores 720 resolution", estimate["clips"][0]["width"] == 160 and
+                  estimate["clips"][0]["height"] == 90 and estimate["clips"][0]["bytes"] ==
+                  round((330 * 160 * 90 / (1080 * 1920) + .192) * 1e6 * .4 / 8))
             from clipx import pipeline
             project._write_json(project.project_dir(pid) / "transcript.json", {"language": "en", "segments": []})
             with patch.dict(pipeline.FORMATS, {"test": (160, 90)}):
@@ -1331,6 +2388,46 @@ def test_export_settings() -> None:
                 entry = project.load(pid)["renders"][0]
                 check("saved export dest and name used by render", client.get(f"/api/jobs/{job['id']}").json()["status"] == "done" and
                       Path(entry["exported"]).parent == root and "Safe_name" in Path(entry["exported"]).stem)
+                project._write_json(project.project_dir(pid) / "transcript.json", {"language": "en", "segments": [
+                    {"words": [{"w": "original", "s": 0, "e": .2}]}]})
+                edited = [{"i": 0, "w": "edited", "s": .1, "e": .3}]
+                response = client.patch(f"/api/projects/{pid}/clips/{cid}", json={"words": {"en": edited}})
+                check("manual caption text and timing persist", response.status_code == 200 and
+                      project.load(pid)["clips"][0]["words"]["en"] == edited)
+                ass = []
+                build_ass = reframe.build_ass
+                def capture_ass(words, target, *args, **kwargs):
+                    result = build_ass(words, target, *args, **kwargs)
+                    ass.append((words, target.read_text(encoding="utf-8")))
+                    return result
+                with patch.object(reframe, "build_ass", side_effect=capture_ass):
+                    job = client.post(f"/api/projects/{pid}/render", json={"clip_ids": [cid], "formats": ["test"]}).json()["job"]
+                    web._queue.join()
+                check("render ASS uses saved manual caption text and timing", client.get(f"/api/jobs/{job['id']}").json()["status"] == "done" and
+                      len(ass) == 1 and ass[0][0] == edited and "edited" in ass[0][1] and
+                      "original" not in ass[0][1] and "Dialogue: 50,0:00:00.10," in ass[0][1])
+        with patch.object(reframe, "render") as mocked_render:
+            for value in ({"fps": 25}, {"fps": 25, "resolution": "1080"}, {"fps": 25, "resolution": "720"}):
+                reframe.render_clip(source, info, {"start": 0, "end": .12}, [], root / "graph.mp4",
+                                    captions=False, mode="center", export=value)
+            graphs = [call.args[4] for call in mocked_render.call_args_list]
+            check("1080 graph byte-identical to missing resolution", graphs[0] == graphs[1])
+            check("720 scale is final graph filter", graphs[2] == graphs[0][:-3] + ",scale=720:1280:flags=lanczos[v]")
+        with patch.object(reframe, "render") as mocked_render:
+            for value in ({"fps": 25}, {"fps": 25, "resolution": "720"}):
+                reframe.render_clip(source, info, {"start": 0, "end": .12}, [], root / "plain.mp4",
+                                    mode="source", export=value)
+            check("plain source graph ignores 720 resolution", mocked_render.call_args_list[0].args[4] ==
+                  mocked_render.call_args_list[1].args[4])
+        for fmt, expected in (("9:16", (720, 1280)), ("1:1", (720, 720)), ("16:9", (1280, 720))):
+            output = root / f"720-{fmt.replace(':', '-')}.mp4"
+            reframe.render_clip(source, info, {"start": 0, "end": .12}, [], output, captions=False,
+                                mode="center", size=reframe.FORMATS[fmt], export={"resolution": "720", "fps": 25})
+            result = subprocess.run([config.ffprobe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
+                "stream=width,height", "-of", "json", str(output)], capture_output=True, check=True,
+                timeout=30, creationflags=CREATE_NO_WINDOW)
+            stream = json.loads(result.stdout)["streams"][0]
+            check(f"real 720 export {fmt} dimensions", (stream["width"], stream["height"]) == expected, str(stream))
         for container, codecs in exports.PAIRS.items():
             for codec in codecs:
                 bits = (False, True) if codec in {"h265", "vp9", "prores4444"} else (False,)
@@ -1416,11 +2513,1463 @@ def test_gpu() -> None:
         check("VP9 and ProRes never choose GPU", gpu.encoder("vp9") is None and gpu.encoder("prores4444") is None)
 
 
+def test_plain_cuts_transform() -> None:
+    print("plain, subtitles, transform, cuts")
+    from fastapi.testclient import TestClient
+    from clipx import config, pipeline, project, reframe, web
+    from clipx.captions import build_srt, remap_cuts, validate_cuts
+    from clipx.reframe import transform_box, transform_settings
+
+    words = [{"w": "a", "s": 1.0, "e": 1.4}, {"w": "b", "s": 1.4, "e": 1.8}, {"w": "gone", "s": 2.2, "e": 2.6},
+             {"w": "c", "s": 3.4, "e": 3.7}, {"w": "d", "s": 3.7, "e": 4.0}]
+    srt = build_srt(words, 1.0, 4.0, {"max_words": 2})
+    check("srt one cue per chunk", srt == "1\n00:00:00,000 --> 00:00:00,800\na b\n\n"
+          "2\n00:00:01,200 --> 00:00:01,600\ngone\n\n3\n00:00:02,400 --> 00:00:03,000\nc d\n", srt)
+    cuts = [[2.0, 3.0]]
+    mapped = remap_cuts(words, cuts)
+    check("remap drops words in cut and shifts later", [w["w"] for w in mapped] == ["a", "b", "c", "d"] and
+          abs(mapped[2]["s"] - 2.4) < 1e-9 and abs(mapped[3]["e"] - 3.0) < 1e-9, mapped)
+    check("srt with cut", build_srt(mapped, 1.0, 3.0, {"max_words": 2})== "1\n00:00:00,000 --> 00:00:00,800\na b\n\n2\n00:00:01,400 --> 00:00:02,000\nc d\n")
+    check("cuts valid", validate_cuts([[1, 2], [3, 4]], 0, 10) == [[1, 2], [3, 4]] and validate_cuts(None, 0, 1) == [])
+    for bad in ([[3, 4], [1, 2]], [[1, 1.05]], [[1, 3], [2.5, 4]], [[-1, 2]], [[1, 11]], [[0, 9.5]],
+                [[i * .2, i * .2 + .1] for i in range(51)], [[1]], [["a", "b"]]):
+        try:
+            validate_cuts(bad, 0, 10)
+            check(f"cuts reject {str(bad)[:30]}", False)
+        except ValueError:
+            check(f"cuts reject {str(bad)[:30]}", True)
+    check("transform defaults and range", transform_settings() == {"scale": 1.0, "x": .5, "y": .5, "bg": "blur"})
+    for bad in ({"scale": .1}, {"scale": 4.1}, {"x": -.1}, {"y": 1.1}, {"bg": "red"}, {"scale": "1"}):
+        try:
+            transform_settings(bad)
+            check(f"transform reject {bad}", False)
+        except ValueError:
+            check(f"transform reject {bad}", True)
+    check("transform_box cover", transform_box(1920, 1080, 1080, 1920, {"scale": 1, "x": .5, "y": .5}) == (-1167, 0, 3414, 1920))
+    check("transform_box half", transform_box(1920, 1080, 1080, 1920, {"scale": .5, "x": .5, "y": .5}) == (-313, 480, 1706, 960))
+    half = filter_graph("transform", size=(1080, 1920), source_size=(1920, 1080),
+                        transform={"scale": .5, "x": .5, "y": .5, "bg": "blur"})
+    check("transform filter half", "scale=1706:960" in half and "overlay=-313:480" in half and "gblur" in half, half)
+    big = filter_graph("transform", size=(1080, 1920), source_size=(1920, 1080),
+                       transform={"scale": 1.5, "x": .25, "y": .75, "bg": "black"})
+    check("transform filter black big", "color=c=black" in big and "scale=5120:2880" in big and "overlay=-2290:0" in big, big)
+
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        pid, cid = "abc123def456", "def456abc123"
+        clip = {"id": cid, "start": 1, "end": 4, "title": "T", "crop": {"mode": "blur", "keyframes": []}}
+        project._write_json(root / "projects" / pid / "project.json", {
+            "id": pid, "name": "t", "updated": "2026-01-01", "status": "ready", "language": "en",
+            "source": {"duration": 10, "path": str(root / "source.mp4")}, "renders": [], "clips": [clip]})
+        project._write_json(root / "projects" / pid / "transcript.json", {"language": "en", "segments": [
+            {"words": [{"w": w["w"], "s": w["s"], "e": w["e"]} for w in words]}]})
+        with patch.object(config, "APP_DIR", root), patch.object(web, "APP_DIR", root), \
+             patch.object(project, "PROJECTS_DIR", root / "projects"), \
+             TestClient(web.app, base_url="http://127.0.0.1") as client:
+            url = f"/api/projects/{pid}/clips/{cid}"
+            keys = [{"t": 3, "gain": .25}, {"t": 2, "gain": 1}]
+            response = client.patch(url, json={"volume_keys": keys})
+            check("volume keys sorted and persisted", response.status_code == 200 and response.json()["volume_keys"] == list(reversed(keys)) and
+                  project.load(pid)["clips"][0]["volume_keys"] == list(reversed(keys)))
+            for bad in ([{"t": 0, "gain": -1}], [{"t": 0, "gain": 2.01}], [{"t": -1, "gain": 1}],
+                        [{"t": 0, "gain": float("nan")}], [{"t": float("inf"), "gain": 1}],
+                        [{"t": 0, "gain": True}], [{"t": 0}], [{"t": 0, "gain": 1}] * 2,
+                        [{"t": i, "gain": 1} for i in range(201)]):
+                try:
+                    web.ClipPatch(volume_keys=bad)
+                except ValueError:
+                    check("volume keys reject invalid data " + str(bad)[:40], True)
+                else:
+                    check("volume keys reject invalid data " + str(bad)[:40], False)
+            check("volume keys clear", client.patch(url, json={"volume_keys": []}).json()["volume_keys"] == [])
+            check("patch split source boundaries persist", client.patch(url, json={"splits": [1.5, 2, 3]}).json()["splits"] == [1.5, 2, 3] and
+                  project.load(pid)["clips"][0]["splits"] == [1.5, 2, 3])
+            for bad in ([2, 1.5], [2, 2], [2, 2.05], [-1], [float("inf")], [float("nan")], [1.5] * 501):
+                try:
+                    web.ClipPatch(splits=bad)
+                except ValueError:
+                    check("split model rejects " + str(bad)[:24], True)
+                else:
+                    check("split model rejects " + str(bad)[:24], False)
+            check("patch split outside clip rejected", client.patch(url, json={"splits": [.5]}).status_code == 400)
+            check("patch split close to edge rejected", client.patch(url, json={"splits": [1.05]}).status_code == 400)
+            check("patch split clear", client.patch(url, json={"splits": []}).json()["splits"] == [])
+            check("patch cuts ok", client.patch(url, json={"cuts": [[2, 3]]}).status_code == 200)
+            check("patch split in removed segment rejected", client.patch(url, json={"splits": [2.5]}).status_code == 400)
+            client.patch(url, json={"cuts": [], "splits": [1.5, 2, 3]})
+            check("segment delete uses cuts and prunes internal split", client.patch(url, json={"cuts": [[1.5, 3]]}).json()["splits"] == [1.5, 3])
+            check("trim prunes split points", client.patch(url, json={"start": 1.6, "cuts": []}).json()["splits"] == [3])
+            client.patch(url, json={"start": 1, "cuts": [[2, 3]], "splits": []})
+            check("patch cuts overlap 400", client.patch(url, json={"cuts": [[1.5, 2.5], [2, 3]]}).status_code == 400)
+            check("patch cuts too short 400", client.patch(url, json={"cuts": [[2, 2.05]]}).status_code == 400)
+            check("patch cuts outside 400", client.patch(url, json={"cuts": [[0, 2]]}).status_code == 400)
+            check("patch cuts leave < 1 s 400", client.patch(url, json={"cuts": [[1, 3.5]]}).status_code == 400)
+            check("patch cuts max 50 (422)", client.patch(url, json={"cuts": [[1, 1.1]] * 51}).status_code in (400, 422))
+            check("patch shrink end under cut 400", client.patch(url, json={"end": 2.5}).status_code == 400)
+            check("patch cuts clear", client.patch(url, json={"cuts": []}).json()["cuts"] == [])
+            client.patch(url, json={"cuts": [[2, 3]]})
+            r = client.patch(url, json={"crop": {"mode": "transform", "transform": {"scale": .5, "x": .4, "y": .6, "bg": "black", "z": 1}}})
+            check("patch transform stored", r.status_code == 200 and r.json()["crop"]["transform"] ==
+                  {"scale": .5, "x": .4, "y": .6, "bg": "black"})
+            check("patch transform default", client.patch(url, json={"crop": {"mode": "transform"}}).json()["crop"]["transform"]["scale"] == 1.0)
+            check("patch transform bad scale 400", client.patch(url, json={"crop": {"mode": "transform", "transform": {"scale": 5}}}).status_code == 400)
+            check("patch transform null 400", client.patch(url, json={"crop": {"mode": "transform", "transform": None}}).status_code == 400)
+            r = client.post(url + "/subtitles", json={"fmt": "srt"})
+            path = Path(r.json()["path"])
+            check("subtitles srt endpoint", r.status_code == 200 and path.is_absolute() and path.suffix == ".srt" and
+                  path.parent == (root / "projects" / pid / "renders").resolve(), r.text)
+            text = path.read_text(encoding="utf-8")
+            check("subtitles srt applies cuts", "gone" not in text and "00:00:00,000 --> 00:00:01,700\na b c" in text, text)
+            r = client.post(url + "/subtitles", json={"fmt": "ass", "format": "1:1"})
+            ass = Path(r.json()["path"]).read_text(encoding="utf-8")
+            check("subtitles ass endpoint", "PlayResX: 1080\nPlayResY: 1080" in ass and "Dialogue:" in ass)
+            check("subtitles bad lang 422", client.post(url + "/subtitles", json={"fmt": "srt", "lang": "../x"}).status_code == 422)
+            check("subtitles bad fmt 422", client.post(url + "/subtitles", json={"fmt": "txt"}).status_code == 422)
+            check("subtitles bad cid 400", client.post(f"/api/projects/{pid}/clips/..%2f/subtitles", json={"fmt": "srt"}).status_code in (400, 404))
+
+            ffmpeg = find_ffmpeg()
+            source = root / "source.mp4"
+            if not ffmpeg:
+                print("  skip render (ffmpeg not installed)")
+                return
+            subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                            "testsrc2=size=640x360:rate=30:duration=5", "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(source)],
+                           check=True, creationflags=CREATE_NO_WINDOW)
+            info = probe(source)
+            render_calls = []
+            with patch.object(reframe, "render", side_effect=lambda *args, **kwargs: render_calls.append((args[2:5], kwargs))):
+                legacy = {"start": 1, "end": 4}
+                for item in (legacy, {**legacy, "splits": []}, {**legacy, "splits": [2]}):
+                    render_clip(source, info, item, [], root / "split-check.mp4", captions=False, size=(360, 640))
+                check("legacy empty and populated splits render identically", render_calls[0] == render_calls[1] == render_calls[2])
+                render_clip(source, info, {**legacy, "volume_keys": []}, [], root / "split-check.mp4", captions=False, size=(360, 640))
+                check("legacy audio graph byte identical with empty keys", render_calls[0] == render_calls[-1] and "volume=" not in render_calls[-1][0][2])
+                render_clip(source, info, {**legacy, "splits": [2]}, [], root / "split-check.mp4", captions=False,
+                            size=(360, 640), cuts=[[2, 3]])
+                check("deleted split segment reaches render select", "between(t,1.000000,2.000000)" in render_calls[-1][0][2] and
+                      render_calls[-1][1]["total_duration"] == 2)
+            import array
+            def rms(path, a, b):
+                result = subprocess.run([ffmpeg, "-v", "error", "-ss", str(a), "-t", str(b - a), "-i", str(path),
+                                         "-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"],
+                                        check=True, capture_output=True, creationflags=CREATE_NO_WINDOW)
+                samples = array.array("f", result.stdout)
+                return (sum(x * x for x in samples) / len(samples)) ** .5
+            audio_keys = [{"t": 2, "gain": 1}, {"t": 2.15, "gain": .25}, {"t": 3, "gain": .25}, {"t": 3.15, "gain": 1}]
+            ducked = root / "ducked.mp4"
+            render_clip(source, info, {"start": 1, "end": 4.8, "volume_keys": audio_keys, "splits": [2.5]}, [], ducked,
+                        mode="source", captions=False, cuts=[[1.4, 1.8]])
+            untouched = rms(ducked, .05, .25)
+            check("audio RMS duck source-time after cut and split", rms(ducked, 1, 1.5) < untouched * .35)
+            check("audio RMS outside last key unchanged", .85 < rms(ducked, 2.6, 2.9) / untouched < 1.15)
+            dense = [{"t": 1 + i * .015, "gain": .25 if i % 2 else 1} for i in range(200)]
+            bounded = reframe.volume_filters(dense, 1)
+            check("audio expression chunk ceiling", bounded.count("eval=frame") == 17 and max(map(len, bounded.split(",volume="))) < 2400)
+            render_clip(source, info, {"start": 1, "end": 4.8, "volume_keys": dense}, [], root / "dense-audio.mp4", mode="source", captions=False)
+            check("audio 200-key render", has_audio(root / "dense-audio.mp4"))
+            settings = config.Settings()
+            project.update(pid, lambda p: p["clips"][0].update(cuts=[], hook="Hook", crop={"mode": "blur", "keyframes": []}))
+            project.update(pid, lambda p: p["clips"][0].update(words={"en": [{"w": "hi", "s": 1.2, "e": 1.6, "i": 0}]}))
+            graphs = []
+            real_render = reframe.render
+            def spy(video, out_path, start, duration, graph, *args, **kwargs):
+                graphs.append(graph)
+                return real_render(video, out_path, start, duration, graph, *args, **kwargs)
+            project.update(pid, lambda p: p["clips"][0].update(cuts=[[2, 3]]))
+            with patch.object(reframe, "render", spy):
+                for plain in (False, True, False, True):
+                    pipeline.render(pid, [cid], ["9:16", "1:1"] if not plain else ["9:16"], "en", settings, plain=plain)
+            renders = project.load(pid)["renders"]
+            plain_item = next(r for r in renders if r.get("variant") == "plain")
+            plain_info = probe(root / "projects" / pid / plain_item["file"])
+            check("plain keeps source size and cut duration", (plain_info.width, plain_info.height) == (640, 360) and
+                  abs(plain_info.duration - 2.0) < .15 and plain_item["format"] == "source", plain_info)
+            check("plain graph has no subtitles or overlay", "subtitles" not in graphs[-1] and "overlay" not in graphs[-1]
+                  and "split" not in graphs[-1] and "scale=" not in graphs[-1], graphs[-1])
+            check("captioned graph keeps subtitles", "subtitles" in graphs[0])
+            check("plain and captioned renders coexist", sorted((r.get("variant", ""), r["format"]) for r in renders) == [("", "1:1"), ("", "9:16"), ("plain", "source")] and
+                  all((root / "projects" / pid / r["file"]).is_file() for r in renders), renders)
+            check("plain file name differs", any("-plain-" in r["file"] for r in renders))
+            project.update(pid, lambda p: [r.pop("variant") for r in p["renders"] if r["variant"] == ""])
+            pipeline.render(pid, [cid], ["9:16", "1:1"], "en", settings, plain=False)
+            renders = project.load(pid)["renders"]
+            check("old entry without variant treated as captioned", len(renders) == 3 and
+                  sum(r.get("variant", "") == "" for r in renders) == 2)
+
+            clip_data = {"start": 0.5, "end": 4.5}
+            plain_out = root / "cut.mp4"
+            render_clip(source, info, clip_data, [], plain_out, captions=False, size=(360, 640), cuts=[[1.5, 2.5]])
+            check("render with cut shortens by cut length", abs(probe(plain_out).duration - 3.0) < .15, probe(plain_out).duration)
+            check("render with cut keeps audio", has_audio(plain_out))
+            nocut = root / "nocut.mp4"
+            render_clip(source, info, clip_data, [], nocut, captions=False, size=(360, 640))
+            check("render without cut full length", abs(probe(nocut).duration - 4.0) < .15)
+            captioned = root / "cutcap.mp4"
+            render_clip(source, info, {**clip_data, "hook": "H"}, [{"w": "hi", "s": 3.0, "e": 3.4}], captioned, size=(360, 640),
+                        cuts=[[1.0, 2.0]], branding={"hook": {"enabled": True}})
+            check("render with cut and captions", abs(probe(captioned).duration - 3.0) < .15)
+            keyed = root / "cutkey.mp4"
+            render_clip(source, info, clip_data, [], keyed, mode="manual", keyframes=[[0, .3], [3, .7]], zoom=1.5,
+                        captions=False, size=(360, 640), cuts=[[1.0, 2.0]])
+            check("render with cut and keyframes", abs(probe(keyed).duration - 3.0) < .15)
+            for scale in (.5, 1.5):
+                out = root / f"transform-{scale}.mp4"
+                render_clip(source, info, clip_data, [], out, mode="transform", captions=False, size=(360, 640),
+                            transform={"scale": scale, "x": .5, "y": .5, "bg": "blur" if scale < 1 else "black"})
+                got = probe(out)
+                check(f"transform render scale {scale}", (got.width, got.height) == (360, 640) and abs(got.duration - 4.0) < .15)
+            out = root / "transform-cut.mp4"
+            render_clip(source, info, clip_data, [], out, mode="transform", captions=False, size=(360, 640),
+                        transform={"scale": .7, "x": .3, "y": .4, "bg": "black"}, cuts=[[1.5, 2.5]])
+            check("transform render with cut", abs(probe(out).duration - 3.0) < .15)
+
+
+def test_overlays() -> None:
+    print("overlays, reveal path, estimate source")
+    from fastapi.testclient import TestClient
+    from clipx import config, project, reframe, web
+    from clipx.reframe import overlay_settings
+    ffmpeg = find_ffmpeg()
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        img, vid, txt = root / "logo.png", root / "pip.mp4", root / "notes.txt"
+        txt.write_text("x")
+        if ffmpeg:
+            subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=red:size=80x40",
+                            "-frames:v", "1", str(img)], check=True, creationflags=CREATE_NO_WINDOW)
+            subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                            "testsrc=size=160x90:rate=30:duration=3", "-f", "lavfi", "-i", "sine=frequency=880:duration=3",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(vid)],
+                           check=True, creationflags=CREATE_NO_WINDOW)
+        else:
+            img.write_bytes(b"x"); vid.write_bytes(b"x")
+        text = {"kind": "text", "start": 0, "end": 1, "text": "Hello", "size": 60, "color": "#FFAA00", "junk": 1}
+        pic = {"kind": "image", "start": 0, "end": 2, "path": str(img), "x": .2, "y": .2, "w": .3, "opacity": .5}
+        pip = {"kind": "video", "start": 1, "end": 2.5, "path": str(vid), "src_in": .5, "volume": 1.5}
+        good = overlay_settings([text, pic, pip], 3)
+        check("overlay normalises and drops unknown keys", len(good) == 3 and "junk" not in good[0] and
+              good[0]["id"] and good[2]["mute"] is False and good[0]["x"] == .5)
+        def bad(name, items, kept=3):
+            try:
+                overlay_settings(items, kept)
+                check(f"overlay reject {name}", False)
+            except ValueError:
+                check(f"overlay reject {name}", True)
+        bad("end beyond kept", [{**pic, "end": 3.5}])
+        bad("end before start", [{**pic, "start": 2, "end": 1}])
+        bad("bad kind", [{**pic, "kind": "gif"}])
+        bad("bad suffix", [{**pic, "path": str(txt)}])
+        bad("missing file", [{**pic, "path": str(root / "none.png")}])
+        bad("relative path", [{**pic, "path": "logo.png"}])
+        bad("bad opacity", [{**pic, "opacity": 2}])
+        bad("bad volume", [{**pip, "volume": 3}])
+        bad("empty text", [{**text, "text": " "}])
+        bad("bad colour", [{**text, "color": "red"}])
+        bad("31 overlays", [text] * 31)
+        bad("9 media", [{**pic, "id": f"img{i}abc"} for i in range(9)])
+        bad("4 videos", [{**pip, "id": f"vid{i}abc"} for i in range(4)])
+        bad("duplicate ids", [{**pic, "id": "dupe123"}, {**pic, "id": "dupe123"}])
+        base = filter_graph("blur", size=(360, 640))
+        check("no-overlay graph unchanged", "ovin" not in base and base.endswith(",fps=30,setsar=1,format=yuv420p[v]"), base)
+        g = filter_graph("blur", size=(360, 640), ass_name="a.ass", overlay="[ovin][ov0]overlay=0:0[ovout]")
+        check("overlay graph precedes subtitles", g.index("overlay=0:0[ovout]") < g.index("subtitles="), g)
+        ass = root / "o.ass"
+        build_ass([], ass, 0, 3, size=(360, 640), overlays=good)
+        body = ass.read_text(encoding="utf-8")
+        check("text overlay in ASS below captions", "Dialogue: 10,0:00:00.00,0:00:01.00,Cap" in body and "Hello" in body)
+        build_ass([{"w": "hi", "s": 0, "e": .5}], ass, 0, 3, size=(360, 640), hook="H",
+                  hook_style={"enabled": True}, overlays=good)
+        body = ass.read_text(encoding="utf-8")
+        check("caption layer 50 hook layer 51", "Dialogue: 50," in body and "Dialogue: 51," in body)
+
+        pid, cid = "abc123def456", "def456abc123"
+        source = root / "source.mp4"
+        project._write_json(root / "projects" / pid / "project.json", {
+            "id": pid, "name": "t", "updated": "2026-01-01", "status": "ready", "language": "en",
+            "source": {"duration": 10, "path": str(source), "width": 640, "height": 360}, "renders": [],
+            "clips": [{"id": cid, "start": 0, "end": 4, "title": "T", "crop": {"mode": "blur", "keyframes": []}}]})
+        with patch.object(config, "APP_DIR", root), patch.object(web, "APP_DIR", root), \
+             patch.object(project, "PROJECTS_DIR", root / "projects"), \
+             TestClient(web.app, base_url="http://127.0.0.1") as client:
+            url = f"/api/projects/{pid}/clips/{cid}"
+            r = client.patch(url, json={"overlays": [text, pic, pip]})
+            saved = r.json().get("overlays") or []
+            check("patch overlays stored with ids", r.status_code == 200 and len(saved) == 3 and all(o["id"] for o in saved), r.text)
+            check("patch overlays bad 400", client.patch(url, json={"overlays": [{**pic, "end": 9}]}).status_code == 400)
+            check("patch overlays 31 rejected", client.patch(url, json={"overlays": [text] * 31}).status_code in (400, 422))
+            check("patch overlays bounded by kept after cut", client.patch(url, json={"cuts": [[1, 3]]}).status_code == 400)
+            check("overlay media served", client.get(f"/media/{pid}/overlay/{cid}/{saved[1]['id']}").content == img.read_bytes())
+            check("overlay media text 404", client.get(f"/media/{pid}/overlay/{cid}/{saved[0]['id']}").status_code == 404)
+            check("overlay media bad id 400", client.get(f"/media/{pid}/overlay/{cid}/..%2f").status_code in (400, 404))
+            renders = root / "projects" / pid / "renders"
+            renders.mkdir(parents=True, exist_ok=True)
+            (renders / "x.srt").write_text("1")
+            (root / "outside.srt").write_text("1")
+            with patch("subprocess.run") as explorer:
+                check("reveal path ok", client.post("/api/reveal", json={"pid": pid, "path": str(renders / "x.srt")}).status_code == 200 and
+                      explorer.call_args.args[0][-1] == str((renders / "x.srt").resolve()))
+                check("reveal relative path ok", client.post("/api/reveal", json={"pid": pid, "path": "renders/x.srt"}).status_code == 200)
+                for evil in (str(root / "outside.srt"), "../outside.srt", "renders/../project.json", str(renders / "none.srt")):
+                    check(f"reveal rejects {evil[-18:]}", client.post("/api/reveal", json={"pid": pid, "path": evil}).status_code == 400)
+            r = client.post(f"/api/projects/{pid}/estimate", json={"clips": [cid], "formats": ["source"], "export": {"fps": 30}}).json()
+            check("estimate source uses source size", r["clips"][0]["width"] == 640 and r["clips"][0]["height"] == 360, r)
+            check("estimate bad format 400", client.post(f"/api/projects/{pid}/estimate", json={"clips": [cid], "formats": ["2:1"], "export": {"fps": 30}}).status_code == 400)
+
+        if not ffmpeg:
+            return
+        subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=size=640x360:rate=30:duration=4", "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(source)],
+                       check=True, creationflags=CREATE_NO_WINDOW)
+        info = probe(source)
+        graphs = []
+        real_render = reframe.render
+        def spy(video, out_path, start, duration, graph, *args, **kwargs):
+            graphs.append(graph)
+            return real_render(video, out_path, start, duration, graph, *args, **kwargs)
+        out = root / "overlay.mp4"
+        with patch.object(reframe, "render", spy):
+            render_clip(source, info, {"start": 0, "end": 4}, [], out, captions=False, size=(360, 640),
+                        overlays=[text, pic, pip])
+        check("overlay render probes", abs(probe(out).duration - 4.0) < .2 and (probe(out).width, probe(out).height) == (360, 640))
+        check("overlay graph has overlay and amix", "overlay=x=" in graphs[0] and "amix=inputs=2:normalize=0" in graphs[0] and
+              "adelay=1000|1000" in graphs[0] and "subtitles=" in graphs[0], graphs[0])
+        check("overlay render keeps audio", has_audio(out))
+        muted = root / "muted.mp4"
+        with patch.object(reframe, "render", spy):
+            render_clip(source, info, {"start": 0, "end": 4}, [], muted, captions=False, size=(360, 640),
+                        overlays=[{**pip, "mute": True}])
+        check("muted pip has no amix", "amix" not in graphs[-1])
+        cut = root / "overlay-cut.mp4"
+        render_clip(source, info, {"start": 0, "end": 4}, [], cut, captions=False, size=(360, 640), cuts=[[1, 2]],
+                    overlays=[pic, {**pip, "end": 2.5}])
+        check("overlay render with cut", abs(probe(cut).duration - 3.0) < .2)
+        with patch.object(reframe, "render", spy):
+            render_clip(source, info, {"start": 0, "end": 4}, [], root / "plain.mp4", mode="source", size=(360, 640),
+                        overlays=[text, pic, pip])
+        check("plain drops overlays", "overlay" not in graphs[-1] and "subtitles" not in graphs[-1] and "amix" not in graphs[-1], graphs[-1])
+
+
+def test_track_box():
+    import math
+    from types import SimpleNamespace
+    from clipx import face
+
+    class FakeDetector:
+        def __init__(self, centre=(28, 30), frames=100, motion=(0, 0)):
+            self.centre, self.frames, self.motion = centre, frames, motion
+            self.calls = 0
+
+        def detect(self, image):
+            assert image.numpy_view().shape == (40, 40, 3)
+            self.calls += 1
+            x, y = self.centre
+            if self.calls > 4:
+                x += self.motion[0]
+                y += self.motion[1]
+            boxes = [SimpleNamespace(origin_x=0, origin_y=0, width=2, height=2),
+                     SimpleNamespace(origin_x=x - 4, origin_y=y - 4, width=8, height=8)]
+            return SimpleNamespace(detections=[SimpleNamespace(bounding_box=b) for b in boxes]
+                                   if self.calls <= self.frames else [])
+
+    with tempfile.TemporaryDirectory() as directory:
+        video = Path(directory) / "tracking.mp4"
+        subprocess.run([face.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=5:duration=2",
+                        "-pix_fmt", "yuv420p", str(video)], check=True, creationflags=CREATE_NO_WINDOW)
+        box = {"x": .5, "y": .25, "w": .25, "h": 1 / 3}
+        with patch.object(face, "_face_detector", FakeDetector(frames=3)), \
+             patch.object(face, "_median", wraps=face._median) as median:
+            keys = face.track_box(video, 160, 120, 0, 2, box)
+        check("track crop x offset and largest face", all(math.isclose(v, 108 / 160) for v in median.call_args_list[0].args[0]))
+        check("track crop y offset", all(math.isclose(v, 60 / 120) for v in median.call_args_list[1].args[0]))
+        check("track preserves framing and holds missing face", len(keys) == 10 and all(
+            math.isclose(k["x"], box["x"]) and math.isclose(k["y"], box["y"]) for k in keys))
+        check("track key contract", all(set(k) == {"t", "x", "y", "w", "h"} and math.isclose(k["t"], i / 5) and
+                                        (k["w"], k["h"]) == (box["w"], box["h"]) for i, k in enumerate(keys)))
+        for name, initial, centre, motion, expected in [
+            ("motion", box, (10, 10), (20, 20), (.625, 5 / 12)),
+            ("upper clamp", {**box, "x": .75, "y": 2 / 3}, (10, 10), (20, 20), (.75, 2 / 3)),
+            ("lower clamp", {**box, "x": 0, "y": 0}, (30, 30), (-20, -20), (0, 0)),
+        ]:
+            with patch.object(face, "_face_detector", FakeDetector(centre, motion=motion)):
+                keys = face.track_box(video, 160, 120, 0, 2, initial)
+            check(f"track {name}", all(math.isclose(a, b) for a, b in [
+                (keys[0]["x"], initial["x"]), (keys[0]["y"], initial["y"]),
+                (keys[-1]["x"], expected[0]), (keys[-1]["y"], expected[1])]))
+        with patch.object(face, "_face_detector", FakeDetector(frames=0)):
+            check("track no face returns empty", face.track_box(video, 160, 120, 0, 2, box) == [])
+    css = (Path(__file__).parent / "clipx" / "static" / "app.css").read_text(encoding="utf-8")
+    lifted = [int(z) for rule in re.findall(r"[^{}]*\.lay-dst[^{}]*\{[^}]*\}", css) for z in re.findall(r"z-index:\s*(\d+)", rule)]
+    check("layout panes stay below caption and watermark", lifted and max(lifted) <= 1, str(lifted))
+
+
+def test_url_analysis():
+    import threading
+    from fastapi.testclient import TestClient
+    from clipx import config, fetch, llm, pipeline, project, web
+    from clipx.media import Cancelled
+    print("URL analysis and timestamp links")
+    for link in ("https://youtu.be/45r3OyaxvFE?t=12147", "https://www.youtube.com/watch?v=45r3OyaxvFE&t=12147s",
+                 "youtu.be/45r3OyaxvFE?t=3h22m27s", "https://youtube.com/watch?v=abc-12-34&t=3h22m27s"):
+        annotated = llm.annotate_timestamp_links("start here " + link + "\nambil 2 klip berbeda")
+        check("timestamp link annotated " + link, link + " (= 3:22:27)" in annotated)
+        check("single link is not exact range " + link, llm.requested_ranges(annotated) == [])
+    check("invalid timestamp unchanged", llm.annotate_timestamp_links("https://youtu.be/abc?t=nope") == "https://youtu.be/abc?t=nope")
+    check("non YouTube link unchanged", llm.annotate_timestamp_links("https://example.com/watch?t=12147") == "https://example.com/watch?t=12147")
+    check("explicit clock range kept", llm.requested_ranges("3:22:27 - 3:23:40") == [(12147, 12220)])
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        info = VideoInfo(root / "source.mp4", 13000, 640, 360)
+        transcript = {"language": "en", "segments": [{"start": 12147, "end": 12220, "text": "Fishing starts here.",
+                       "words": [{"word": "Fishing", "start": 12147, "end": 12148}]}]}
+        entered, release = threading.Event(), threading.Event()
+        def download(url, dest, cookies=None, on_event=None, cancel=None):
+            on_event({"stage": "download", "message": "Downloading...", "progress": .2})
+            if "wait" in url or "cancel" in url:
+                entered.set()
+                if not release.wait(10):
+                    raise RuntimeError("test download did not release")
+            if cancel.is_set():
+                raise Cancelled("download cancelled")
+            dest.mkdir(parents=True, exist_ok=True)
+            path = dest / "source.mp4"
+            path.write_bytes(b"mock video")
+            return path
+        with patch.object(web, "APP_DIR", root), patch.object(project, "PROJECTS_DIR", root / "projects"), \
+             patch.object(project, "probe", return_value=info), patch.object(project.subprocess, "run"), \
+             patch.object(fetch, "download", side_effect=download) as downloader, \
+             patch.object(pipeline, "probe", return_value=info), patch.object(pipeline, "transcribe", return_value=transcript), \
+             patch.object(web, "load_settings", return_value=config.Settings()), \
+             patch.object(llm, "chat", return_value=json.dumps({"clips": [{"start": 12147, "end": 12220, "title": "Fishing", "hook": "Fishing"}]})) as model, \
+             TestClient(web.app, base_url="http://127.0.0.1") as client:
+            body = {"url": "https://youtu.be/45r3OyaxvFE?t=12147", "direction": "start here https://youtu.be/45r3OyaxvFE?t=12147",
+                    "count": 2, "min_seconds": 60, "max_seconds": 90}
+            check("URL analyze rejects unsafe scheme", client.post("/api/projects/url/analyze", json={**body, "url": "file:///C:/video.mp4"}).status_code == 400)
+            check("URL analyze validates cookies", client.post("/api/projects/url/analyze", json={**body, "cookies": str(root / "missing.txt")}).status_code == 400)
+            check("analyze accepts long prompt", web.AnalyzeInput(direction="x" * 6000).direction == "x" * 6000)
+            check("analyze caps prompt at 12000", client.post("/api/projects/url/analyze", json={**body, "direction": "x" * 12001}).status_code == 422)
+            response = client.post("/api/projects/url/analyze", json=body)
+            check("URL analyze accepted", response.status_code == 200, response.text)
+            web._queue.join()
+            job = client.get("/api/jobs/" + response.json()["job"]["id"]).json()
+            pid = job["result"]["project_id"]
+            check("URL analyze downloads then invokes LLM", job["status"] == "done" and downloader.call_count == 1 and model.call_count == 1)
+            check("URL analyze prompt annotates start without exact range", "(= 3:22:27)" in model.call_args.args[1][1]["content"] and len(project.load(pid)["clips"]) == 1)
+            check("URL analyze keeps option keys", project.load(pid)["options"]["direction"] == body["direction"] and "url" not in project.load(pid)["options"])
+            manual = client.post("/api/projects/url", json={"url": body["url"]}).json()
+            check("finished URL import reused", manual == {"project_id": pid} and downloader.call_count == 1)
+            response = client.post("/api/projects/url/analyze", json={**body, "transcript": {"content": "1\n03:22:27,000 --> 03:23:40,000\nFishing starts here.\n"}})
+            web._queue.join()
+            check("URL analyze reuses finished import and accepts SRT", client.get("/api/jobs/" + response.json()["job"]["id"]).json()["status"] == "done"
+                  and downloader.call_count == 1 and (project.project_dir(pid) / "transcript.json").is_file())
+            for suffix in ("wait", "cancel"):
+                entered.clear()
+                release.clear()
+                url = "https://youtu.be/" + suffix
+                imported = client.post("/api/projects/url", json={"url": url}).json()["job"]
+                check("manual download started " + suffix, entered.wait(10))
+                response = client.post("/api/projects/url/analyze", json={**body, "url": url}).json()
+                chain = response["job"]
+                check("active URL import reused " + suffix, downloader.call_count == (2 if suffix == "wait" else 3))
+                if suffix == "cancel":
+                    calls = model.call_count
+                    client.post("/api/jobs/" + chain["id"] + "/cancel")
+                release.set()
+                web._queue.join()
+                done = client.get("/api/jobs/" + chain["id"]).json()
+                if suffix == "cancel":
+                    check("cancel during download stops entire chain", done["status"] == "cancelled" and model.call_count == calls
+                          and client.get("/api/jobs/" + imported["id"]).json()["status"] == "cancelled")
+                else:
+                    check("analyze after running import completes", done["status"] == "done" and done["result"]["project_id"])
+            release.set()
+
+
+def test_gallery() -> None:
+    from datetime import datetime, timedelta, timezone
+    from fastapi.testclient import TestClient
+    from clipx import project, web
+    print("cross-project gallery")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        now = datetime.now(timezone.utc)
+        def write(pid, name, age, title, score, duration, exists=True):
+            folder = root / pid
+            (folder / "renders").mkdir(parents=True)
+            data = {"id": pid, "name": name, "updated": now.isoformat(), "created": now.isoformat(), "status": "ready",
+                    "source": {"path": str(root / "original.mp4"), "duration": 99},
+                    "clips": [{"id": "cccccc", "title": title, "score": score, "start": 3, "end": 3 + duration}],
+                    "renders": [{"id": "rrrrrr", "clip_id": "cccccc", "format": "9:16", "variant": "captioned", "lang": "en",
+                                 "created": (now - timedelta(days=age)).isoformat(), "file": "renders/out.mp4", "duration": duration}]}
+            project._write_json(folder / "project.json", data)
+            if exists:
+                (folder / "renders" / "out.mp4").write_bytes(b"render")
+            return data
+        with patch.object(project, "PROJECTS_DIR", root), TestClient(web.app, base_url="http://127.0.0.1") as client:
+            first = write("aaaaaa", "Podcast Alpha", 0, "First highlight", 80, 20)
+            write("bbbbbb", "Stream Beta", 2, "Second highlight", 95, 10)
+            write("dddddd", "Archive", 10, "Old highlight", 60, 60, False)
+            response = client.get("/api/renders")
+            rows = response.json()["items"]
+            check("gallery lists retained renders across projects", response.status_code == 200 and len(rows) == 3)
+            check("gallery card data complete", {"project_id", "project_name", "clip_id", "title", "score", "duration", "format", "variant", "lang", "created", "file", "path", "thumbnail", "exists", "editable", "url"} <= rows[0].keys())
+            check("gallery newest order", [r["project_id"] for r in rows] == ["aaaaaa", "bbbbbb", "dddddd"])
+            check("gallery score order", client.get("/api/renders?sort=score").json()["items"][0]["project_id"] == "bbbbbb")
+            check("gallery duration order", client.get("/api/renders?sort=duration").json()["items"][0]["project_id"] == "dddddd")
+            check("gallery project search case insensitive", client.get("/api/renders", params={"q": "PODCAST"}).json()["total"] == 1)
+            check("gallery title search case insensitive", client.get("/api/renders", params={"q": "SECOND"}).json()["items"][0]["project_id"] == "bbbbbb")
+            check("gallery today range", client.get("/api/renders?range=today").json()["total"] == 1)
+            check("gallery week range", client.get("/api/renders?range=week").json()["total"] == 2)
+            page = client.get("/api/renders?offset=1&limit=1").json()
+            check("gallery pagination retains total", page["total"] == 3 and len(page["items"]) == 1 and page["items"][0]["project_id"] == "bbbbbb")
+            check("gallery missing flag", rows[2]["exists"] is False)
+            check("gallery query bounds", client.get("/api/renders?offset=-1").status_code == 400 and client.get("/api/renders?limit=201").status_code == 400)
+            check("gallery invalid filters rejected", client.get("/api/renders?range=yesterday").status_code == 422 and client.get("/api/renders?sort=unknown").status_code == 422)
+            with patch.object(project.json, "loads", wraps=json.loads) as reads:
+                project.list_all(); project.list_all()
+                check("gallery unchanged metadata cache skips JSON parse", reads.call_count == 0)
+            first["clips"][0]["title"] = "Updated cached title"
+            project._write_json(root / "aaaaaa" / "project.json", first)
+            check("gallery metadata mtime invalidates cache", client.get("/api/renders?q=Updated").json()["total"] == 1)
+            (root / "aaaaaa" / "renders" / "out.mp4").unlink()
+            check("gallery file existence checked without metadata change", client.get("/api/renders?q=Updated").json()["items"][0]["exists"] is False)
+            (root / "aaaaaa" / "renders" / "out.mp4").write_bytes(b"render")
+            def media(args, **kwargs):
+                Path(args[-1]).write_bytes(b"jpeg")
+            with patch.object(web, "_media_run", side_effect=media) as generate:
+                thumb = client.get("/media/aaaaaa/render-thumbs/rrrrrr.jpg")
+                check("gallery thumbnail uses rendered output not source", thumb.status_code == 200 and generate.call_args.args[0][1] == str((root / "aaaaaa" / "renders" / "out.mp4").resolve()))
+                check("gallery thumbnail cache naming", Path(generate.call_args.args[0][-1]).name.startswith("render-"))
+                client.get("/media/aaaaaa/render-thumbs/rrrrrr.jpg")
+                check("gallery thumbnail cached", generate.call_count == 1)
+                project.sweep()
+                client.get("/media/aaaaaa/render-thumbs/rrrrrr.jpg")
+                check("gallery thumbnail survives startup sweep", generate.call_count == 1)
+            check("gallery missing thumbnail has no media work", client.get("/media/dddddd/render-thumbs/rrrrrr.jpg").status_code == 404)
+            subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=90x160:d=0.1",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(root / "aaaaaa" / "renders" / "out.mp4")],
+                           check=True, capture_output=True, creationflags=CREATE_NO_WINDOW)
+            actual = client.get("/media/aaaaaa/render-thumbs/rrrrrr.jpg")
+            check("gallery actual ffmpeg thumbnail without original source", actual.status_code == 200 and actual.content.startswith(b"\xff\xd8"))
+            with patch.object(web, "_media_run", side_effect=AssertionError("cached thumbnail must not regenerate")):
+                check("gallery actual thumbnail serves cache", client.get("/media/aaaaaa/render-thumbs/rrrrrr.jpg").content == actual.content)
+            check("gallery missing-only guard preserves existing file", client.delete("/api/projects/aaaaaa/renders/rrrrrr?missing_only=1").status_code == 409 and (root / "aaaaaa" / "renders" / "out.mp4").exists())
+            check("gallery missing removal updates metadata", client.delete("/api/projects/dddddd/renders/rrrrrr?missing_only=1").status_code == 200 and not project.load("dddddd")["renders"])
+            check("gallery removal invalidates list cache", client.get("/api/renders").json()["total"] == 2)
+            for filename in ("../source.mp4", "../renders/out.mp4", "..\\source.mp4", "C:\\outside.mp4", "/absolute.mp4"):
+                try:
+                    web.rendered("aaaaaa", filename)
+                except web.HTTPException as error:
+                    check("gallery file traversal rejected " + filename, error.status_code == 400)
+                else:
+                    check("gallery file traversal rejected " + filename, False)
+            first["renders"][0]["file"] = "../../outside.mp4"
+            project._write_json(root / "aaaaaa" / "project.json", first)
+            check("gallery scan omits escaped render paths", client.get("/api/renders").json()["total"] == 1)
+            check("gallery thumbnail rejects escaped stored path", client.get("/media/aaaaaa/render-thumbs/rrrrrr.jpg").status_code == 400)
+            first["renders"][0]["file"] = "renders/out.mp4"
+            project._write_json(root / "aaaaaa" / "project.json", first)
+            check("gallery delete existing render", client.delete("/api/projects/aaaaaa/renders/rrrrrr").status_code == 200 and not (root / "aaaaaa" / "renders" / "out.mp4").exists())
+            (root / "bbbbbb" / "project.json").unlink()
+            check("gallery deleted project evicts metadata cache", client.get("/api/renders").json()["total"] == 0)
+
+
+def test_revision_three() -> None:
+    from clipx import llm, pipeline, config
+    from clipx.hook import score
+    check("export strips only illegal characters", pipeline.export_name('Euforia <>:"/\\|?*GTA 6\x01. ') == "Euforia GTA 6")
+    check("export reserved names protected", all(pipeline.export_name(name).startswith("_") for name in ["CON", "nul", "LPT1", "COM9.txt", "AUX"]))
+    check("export keeps unicode and case", pipeline.export_name("Caf\u00e9 Euforia") == "Caf\u00e9 Euforia")
+    check("export length capped", len(pipeline.export_name("x" * 200, "16:9", "en", "id", True)) == 120)
+    check("export suffix rules", pipeline.export_name("Title", "9:16", "id", "id") == "Title" and
+          pipeline.export_name("Title", "1:1", "en", "id") == "Title 1x1 (en)" and
+          pipeline.export_name("Title", "16:9") == "Title 16x9" and
+          pipeline.export_name("Title", "source", "id", "id", True) == "Title (plain)")
+    check("export empty fallback", pipeline.export_name("***", fallback="old-slug") == "old-slug")
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        unrelated = root / "Title.mp4"
+        unrelated.write_bytes(b"unrelated")
+        second = pipeline.export_path(root, "Title", "mp4")
+        second.write_bytes(b"old render")
+        check("export unrelated collision numbered", second.name == "Title (2).mp4" and unrelated.read_bytes() == b"unrelated")
+        check("export same render reuses own file", pipeline.export_path(root, "Title", "mp4", str(second)) == second)
+        check("export different render never reuses file", pipeline.export_path(root, "Title", "mp4").name == "Title (3).mp4")
+        unrelated.unlink()
+        check("export retains own numbered path after collision disappears", pipeline.export_path(root, "Title", "mp4", str(second)) == second)
+        from clipx import project
+        pid, cid = "abc123def456", "def456abc123"
+        destination = root / "destination"
+        destination.mkdir()
+        (destination / "Euforia GTA 6.mp4").write_bytes(b"unrelated")
+        data = {"id": pid, "name": "Test", "language": "id", "languages": ["id"], "status": "ready",
+                "source": {"path": str(root / "source.mp4"), "duration": 4}, "renders": [],
+                "clips": [{"id": cid, "title": "Euforia GTA 6", "start": 0, "end": 4}]}
+        def fake_render(*args, **kwargs):
+            args[4].write_bytes(b"render")
+        with patch.object(project, "PROJECTS_DIR", root / "projects"), patch.object(pipeline, "probe", return_value=VideoInfo(root / "source.mp4", 4, 320, 240)), patch.object(pipeline, "render_clip", side_effect=fake_render):
+            project._write_json(project.project_dir(pid) / "project.json", data)
+            project._write_json(project.project_dir(pid) / "transcript.json", {"segments": []})
+            first = pipeline.render(pid, [cid], ["9:16"], "id", config.Settings(), export={"dest": str(destination)})[0]
+            own = Path(first["exported"])
+            own.write_bytes(b"old")
+            second_render = pipeline.render(pid, [cid], ["9:16"], "id", config.Settings(), export={"dest": str(destination)})[0]
+        check("reexport replaces only its own exported copy", second_render["exported"] == first["exported"] and own.read_bytes() == b"render" and
+              (destination / "Euforia GTA 6.mp4").read_bytes() == b"unrelated" and own.name == "Euforia GTA 6 (2).mp4")
+        check("reexport keeps internal render filename unique", first["file"] != second_render["file"])
+    check("hook parser bad JSON empty", llm._hook_candidates("not JSON") == [])
+    parsed = llm._hook_candidates(json.dumps([{"hook": "Hello"}, {"hook": " hello "}, {"hook": "x" * 121}, None, {"hook": 3}, "Second"]))
+    check("hook parser bounds dedupes and supports strings", [item["hook"] for item in parsed] == ["Hello", "Second"])
+    strong = "Why you lose 500 before you stop? How you risk 3 mistakes?"
+    weak = "Hey guys welcome"
+    check("hook strong fixture reaches target", score(strong)["verdict"] >= 80)
+    with patch.object(llm, "chat", return_value=json.dumps([{"hook": weak}, {"hook": strong}])) as calls:
+        result = llm.write_hook("transcript", "Title", config.Settings())
+    check("hook selects best score one call at target", result["hook"] == strong and calls.call_count == 1 and result["hook_score"] == score(strong))
+    with patch.object(llm, "chat", side_effect=[json.dumps([{"hook": weak}]), json.dumps([{"hook": strong}])]) as calls:
+        result = llm.write_hook("transcript", "Title", config.Settings())
+    check("hook retries below 80 at most twice", calls.call_count == 2 and result["hook"] == strong and '"weakest"' in calls.call_args.args[1][-1]["content"])
+    with patch.object(llm, "chat", return_value=json.dumps([{"hook": weak}])) as calls:
+        result = llm.write_hook("transcript", "Title", config.Settings(), current_hook=strong)
+    check("hook never downgrades current hook", result["hook"] == strong and result["hook_retained"] and calls.call_count == 1)
+    with patch.object(llm, "chat", return_value=json.dumps([{"hook": weak}])) as calls:
+        llm.write_hook("transcript", "Title", config.Settings())
+    check("hook weak results stop at two calls", calls.call_count == 2)
+
+
+def test_vfx() -> None:
+    from clipx import config, reframe, vfx
+    import numpy as np
+    print("VFX and audio mixing")
+    with tempfile.TemporaryDirectory() as folder, patch("clipx.gpu.encoder", return_value=None):
+        root = Path(folder)
+        ffmpeg = find_ffmpeg()
+        def run(args):
+            return subprocess.run([ffmpeg, "-v", "error", "-y", *args], capture_output=True, check=True, creationflags=CREATE_NO_WINDOW).stdout
+        main, outro = root / "main.mp4", root / "outro.mp4"
+        for path, color, seconds in ((main, "red", 4), (outro, "blue", 3)):
+            run(["-f", "lavfi", "-i", f"color={color}:s=90x160:r=30:d={seconds}", "-f", "lavfi", "-i",
+                 f"sine=frequency=200:sample_rate=48000:duration={seconds}", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(path)])
+        sounds = {}
+        for name, frequency in (("hook", 1000), ("transition", 3000), ("click", 5000)):
+            path = root / (name + ".wav")
+            run(["-f", "lavfi", "-i", f"sine=frequency={frequency}:sample_rate=44100:duration=0.25", "-ac", "1", str(path)])
+            sounds[name] = {"enabled": True, "path": str(path)}
+        legacy = {"outro": {"enabled": True, "path": str(outro)}}
+        graph = filter_graph("scale", size=(90, 160))
+        a = reframe._legacy_branding_graph(graph, legacy, main, 4, (90, 160))
+        b = reframe._branding_graph(graph, {**legacy, "hook": {"animation": "none"}, "sfx": config.BRANDING_DEFAULTS["sfx"]}, main, 4, (90, 160))
+        check("VFX legacy graph byte identical", a == b)
+        p, q = root / "a.ass", root / "b.ass"
+        build_ass([], p, 0, 4, hook="Hook", hook_style={"enabled": True})
+        build_ass([], q, 0, 4, hook="Hook", hook_style={"enabled": True, "animation": "none"})
+        check("VFX legacy ASS byte identical", p.read_bytes() == q.read_bytes())
+        build_ass([], p, 0, 4, hook="SLAM", hook_style={"enabled": True, "animation": "slam", "duration": 3.25, "shape": "outline", "y": .5}, size=(360, 640))
+        ass = p.read_text(encoding="utf-8")
+        check("slam 180 to 100 six transforms", r"\fscx180" in ass and r"\t(292,350,\fscx100\fscy100\blur0)" in ass)
+        check("slam fade window ghosts", r"\t(2750,3250,\fscy145\blur8)" in ass and "Dialogue: 49" in ass and "Dialogue: 50" in ass)
+        check("slam custom duration hold", r"\t(1500,2000," in vfx.hook_slam_tags(2))
+        def hook_pixels(at):
+            escaped = p.as_posix().replace(":", r"\:")
+            data = run(["-f", "lavfi", "-i", "color=black:s=360x640:r=30:d=4", "-vf", f"subtitles=filename='{escaped}'", "-ss", str(at), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+            return np.frombuffer(data, np.uint8).reshape(640, 360, 3)
+        def bbox_height(frame):
+            rows = np.where(np.max(frame, axis=(1, 2)) > 40)[0]
+            return rows[-1] - rows[0] if len(rows) else 0
+        check("slam pixel height shrinks", bbox_height(hook_pixels(.05)) > bbox_height(hook_pixels(1)))
+        check("slam pixels absent at 3.3", hook_pixels(3.3).max() < 10)
+        branding = {"outro": {"enabled": True, "path": str(outro), "transition": "dissolve", "hex": True,
+                              "cta": {"enabled": True, "x": .4, "y": .7}}, "sfx": sounds}
+        output = root / "mixed.mp4"
+        progress = []
+        render_clip(main, probe(main), {"start": 0, "end": 4}, [], output, captions=False, size=(90, 160), branding=branding, on_progress=progress.append)
+        check("dissolve output duration", abs(probe(output).duration - 6.25) <= 1 / 30 + .001)
+        check("dissolve progress final", progress[-1] == 1 and progress == sorted(progress))
+        def pixels(path, at):
+            data = run(["-ss", str(at), "-i", str(path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+            return np.frombuffer(data, np.uint8).reshape(160, 90, 3)
+        middle = pixels(output, 3.625)
+        check("dissolve frame blends red blue", middle[:, :, 0].mean() > 40 and middle[:, :, 2].mean() > 40)
+        variance = lambda frame: frame.astype(float).var(axis=(0, 1)).sum()
+        check("hex only transition window", variance(middle) > variance(pixels(output, 1)) + 1 and variance(middle) > variance(pixels(output, 4.1)) + 1)
+        def audio(path):
+            data = run(["-i", str(path), "-vn", "-ar", "48000", "-ac", "1", "-f", "f32le", "pipe:1"])
+            return np.frombuffer(data, np.float32)
+        pcm = audio(output)
+        def energy(data, hz, at, seconds=.08):
+            chunk = data[round(at * 48000):round((at + seconds) * 48000)]
+            phase = np.arange(len(chunk)) * (2 * np.pi * hz / 48000)
+            return abs(np.sum(chunk * np.exp(-1j * phase))) / len(chunk)
+        for name, hz, at in (("hook", 1000, 0), ("transition", 3000, 3.25), ("click", 5000, 4.75)):
+            check(name + " SFX at expected time", energy(pcm, hz, at + .03) > .025 and energy(pcm, hz, at + .32) < .003)
+            windows = [energy(pcm, hz, max(0, at + offset), .01) for offset in (-.03, -.02, -.01, 0, .01, .02, .03)]
+            onset = next((max(0, at + offset) for offset, value in zip((-.03, -.02, -.01, 0, .01, .02, .03), windows) if value > .02), None)
+            check(name + " onset within 30ms", onset is not None and abs(onset - at) <= .030001)
+            if at:
+                check(name + " SFX no early onset", energy(pcm, hz, at - .1, .07) < .003)
+            check(name + " resampled pitch", energy(pcm, hz, at + .03) > 10 * energy(pcm, hz * 48000 / 44100, at + .03))
+        check("main voice not halved under hook", .85 < energy(pcm, 200, .05) / energy(pcm, 200, 1) < 1.15)
+        graph, inputs, label, total = reframe._branding_graph(graph, branding, main, 4, (90, 160), cta_path=root / "cta.ass")
+        check("SFX normalize stereo delay and limiter", "aformat=sample_fmts=fltp:channel_layouts=stereo" in graph and "adelay=3250|3250" in graph and "normalize=0" in graph and "alimiter=" in graph)
+        check("CTA final ASS coordinates time", r"\pos(36,112)" in (root / "cta.ass").read_text() and "0:00:04.75" in (root / "cta.ass").read_text())
+        clicked = pixels(output, 4.8)
+        check("CTA rendered near target", clicked[110:120, 34:44, :2].max() > 180)
+        check("CTA temporary ASS cleaned", not output.with_suffix(".cta.ass").exists())
+        with patch.object(reframe, "render", return_value=None) as renderer:
+            render_clip(main, probe(main), {"start": 0, "end": 4}, [], root / "intro.mp4", captions=False,
+                        branding={**branding, "intro": {"enabled": True, "path": str(outro)}})
+            g = renderer.call_args.args[4]
+            check("hook SFX starts after intro", "adelay=3000|3000" in g and "adelay=6250|6250" in g)
+        for settings in ({"main_gain": -1}, {"sfx_gain": 2.1}, {"main_gain": True}, {"hook": {"enabled": True, "path": str(root / "missing.wav")}}):
+            try:
+                config.validate_branding({"sfx": settings})
+            except ValueError:
+                check("SFX rejects invalid " + str(settings), True)
+            else:
+                check("SFX rejects invalid " + str(settings), False)
+        for section in ({"sfx": {"main_gain": {}}}, {"outro": {"cta": {"unknown": 1}}}):
+            try:
+                config.validate_branding(section)
+            except ValueError:
+                check("VFX invalid nested field rejected", True)
+            else:
+                check("VFX invalid nested field rejected", False)
+        with patch.object(config, "load_branding", return_value=config.merge_branding(config.BRANDING_DEFAULTS, {"sfx": sounds})):
+            merged = config.effective_branding({"sfx": {"hook": {"enabled": False}}, "outro": {"cta": {"x": .2}}})
+            check("VFX nested project override inherits paths", merged["sfx"]["hook"]["path"] == sounds["hook"]["path"] and merged["outro"]["cta"]["y"] == .7)
+        silent = root / "silent.png"
+        run(["-f", "lavfi", "-i", "color=blue:s=90x160", "-frames:v", "1", str(silent)])
+        try:
+            config.validate_branding({"sfx": {"hook": {"enabled": True, "path": str(silent)}}})
+        except ValueError:
+            check("SFX rejects file without audio", True)
+        else:
+            check("SFX rejects file without audio", False)
+        for gain in (1, .5):
+            g = vfx.sfx_mix_graph("[0:a]", [(1, 0)], .3, main_gain=gain, sfx_gain=gain)
+            data = run(["-i", str(main), "-i", sounds["hook"]["path"], "-filter_complex", g, "-map", "[vfxa]", "-f", "f32le", "-ac", "1", "pipe:1"])
+            rms = np.sqrt(np.mean(np.frombuffer(data, np.float32) ** 2))
+            if gain == 1:
+                full = rms
+            else:
+                check("main and SFX gain scale RMS", abs(rms / full - .5) < .02)
+        standalone = root / "standalone.mp4"
+        vfx.compose(main, silent, "SLAM", sounds["hook"]["path"], sounds["transition"]["path"], out=standalone)
+        info = probe(standalone)
+        check("compose standalone 1080x1920", (info.width, info.height) == (1080, 1920) and has_audio(standalone))
+        combined = root / "combined.mp4"
+        render_clip(main, probe(main), {"start": 0, "end": 4, "cuts": [[1, 1.5]], "volume_keys": [{"t": 0, "gain": .7}, {"t": 4, "gain": 1}]}, [], combined,
+                    captions=False, size=(90, 160), branding={**branding, "intro": {"enabled": True, "path": str(outro)}},
+                    overlays=[{"kind": "video", "path": str(outro), "start": 0, "end": 1, "x": .5, "y": .5, "w": .2, "h": .2, "mute": False, "volume": .2}])
+        check("VFX reuses cuts volume overlays intro path", abs(probe(combined).duration - 8.75) <= 1 / 30 + .001 and has_audio(combined))
+        fixture = [[t, *vfx.hook_slam_frame(t)] for t in (0, .05, .175, .35, 1, 2.75, 3, 3.25, 3.3)]
+        # Literal expected samples also checked by the JS pure test below.
+        check("slam Python literal curve", abs(fixture[2][1] - 1.025) < 1e-12 and fixture[6][2] == .5 and fixture[-1][2] == 0)
+        source = (Path(__file__).parent / "clipx/static/core.js").read_text(encoding="utf-8")
+        pure = source.split("// <preset-pure>")[1].split("// </preset-pure>")[0]
+        script = pure + "\n" + r'''
+const assert = require('node:assert/strict');
+assert.equal(validatePresetStyle('hook', presetPatch('hook', 'slam')), true);
+const fixture = [[0,1.8,1,1],[.175,1.025,1,.03125],[.35,1,1,0],[1,1,1,0],[2.75,1,1,0],[3,1,.5,.5],[3.25,1,0,1],[3.3,1,0,1]];
+const state = {};
+for (const [t, scale, alpha, motion] of fixture) {
+  assert.equal(hookSlamFrame(t, 3.25, state), state);
+  for (const [key, expected] of Object.entries({scale, alpha, motion})) assert.ok(Math.abs(state[key]-expected) < 1e-12);
+}
+'''
+        result = subprocess.run(["node", "-"], input=script, text=True, capture_output=True, creationflags=CREATE_NO_WINDOW)
+        check("Slam JS preset and literal curve", result.returncode == 0, result.stderr)
+        check("JS hook animation default matches Python", 'animation: "none"' in re.search(r"const HOOK_DEFAULT = (.*);", source)[1] and config.BRANDING_DEFAULTS["hook"]["animation"] == "none")
+
+
+def test_milestone_two() -> None:
+    from clipx import config, reframe, captions, vfx, web, project
+    from fastapi.testclient import TestClient
+    import numpy as np
+    print("Milestone 2 templates, branding and generated outro")
+    with tempfile.TemporaryDirectory() as temporary, patch("clipx.gpu.encoder", return_value=None):
+        root = Path(temporary)
+        ffmpeg = find_ffmpeg()
+        def run(args):
+            result = subprocess.run([ffmpeg, "-v", "error", "-y", *args], capture_output=True, creationflags=CREATE_NO_WINDOW)
+            if result.returncode:
+                raise AssertionError(result.stderr.decode("utf-8", "replace"))
+            return result.stdout
+        source = root / "source.mp4"
+        # Full-width gameplay has red/blue edge rails. Top-right source facecam is green.
+        run(["-f", "lavfi", "-i", "color=yellow:s=320x180:r=30:d=1.4,drawbox=x=0:y=0:w=24:h=180:color=red:t=fill,drawbox=x=296:y=0:w=24:h=180:color=blue:t=fill,drawbox=x=224:y=0:w=72:h=54:color=lime:t=fill", "-c:v", "libx264", "-preset", "ultrafast", str(source)])
+        info = probe(source)
+        def frame(path, at=0, size=None):
+            size = size or (probe(path).width, probe(path).height)
+            raw = run(["-ss", str(at), "-i", str(path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+            return np.frombuffer(raw, np.uint8).reshape(size[1], size[0], 3)
+        rendered = {}
+        for tid in config.LAYOUT_TEMPLATES:
+            template = config.resolve_layout_template(tid)
+            crop = template["crop"]
+            output = root / f"{tid}.mp4"
+            clip = {"start": 0, "end": .1, "crop": crop}
+            with patch("clipx.face.track", return_value=[]):
+                render_clip(source, info, clip, [], output, captions=False, mode=crop["mode"],
+                    keyframes=crop["keyframes"], layout=crop.get("layout"), split=crop.get("split"),
+                    export={"codec": "h264", "container": "mp4", "fps": 30, "bitrate": 2})
+            check(tid + " renders 1080x1920", (probe(output).width, probe(output).height) == (1080, 1920))
+            rendered[tid] = frame(output)
+        stack = rendered["streamer_stack"]
+        check("stack facecam and gameplay distinct", stack[200:400, 400:600, 1].mean() > 200 and stack[900:1000, 400:600, 0].mean() > 200)
+        check("stack gameplay retains both source edges", stack[850, 8, 0] > 200 and stack[850, 1070, 2] > 200)
+        check("stack blur background present below gameplay", stack[1600, 500, :2].mean() > 100 and stack[1600, 500, 2] < 40)
+        reverse = rendered["reverse_stack"]
+        check("reverse gameplay top facecam bottom", reverse[250, 10, 0] > 180 and reverse[1400, 500, 1] > 180 and reverse[1400, 500, 0] < 40)
+        cinema = rendered["cinema_pip"]
+        check("cinema gameplay and rounded floating facecam", cinema[850, 10, 0] > 180 and cinema[400, 850, 1] > 180 and cinema[400, 850, 0] < 40)
+        check("podcast two static fallback panes differ", abs(rendered["podcast_grid"][:900].mean() - rendered["podcast_grid"][1000:].mean()) > 5)
+        preview = config.resolve_layout_template("streamer_stack")
+        preview["crop"]["layout"]["panes"].clear()
+        check("template resolver returns isolated copy", len(config.LAYOUT_TEMPLATES["streamer_stack"]["crop"]["layout"]["panes"]) == 2)
+        banner = root / "banner.png"
+        run(["-f", "lavfi", "-i", "color=magenta:s=200x20", "-frames:v", "1", str(banner)])
+        black = root / "black.mp4"
+        run(["-f", "lavfi", "-i", "color=black:s=180x320:r=30:d=1.4", "-c:v", "libx264", "-preset", "ultrafast", str(black)])
+        brand = {"seam_handle": {"enabled": True, "text": "@channel"},
+                 "bottom_banner": {"enabled": True, "path": str(banner)}}
+        crop = config.resolve_layout_template("streamer_stack")["crop"]
+        clip = {"start": 0, "end": .2, "crop": crop}
+        output = root / "slots.mp4"
+        render_clip(black, probe(black), clip, [], output, captions=False, size=(360, 640), branding=brand)
+        pixels = frame(output)
+        accent = (pixels[:, :, 0] > 180) & (pixels[:, :, 1] > 130) & (pixels[:, :, 2] < 140)
+        rows = np.where(accent.any(axis=1))[0]
+        check("seam accent centred at .345 row", len(rows) > 0 and abs((rows[0] + rows[-1]) / 2 - 640 * .345) < 7)
+        magenta = (pixels[:, :, 0] > 180) & (pixels[:, :, 2] > 180) & (pixels[:, :, 1] < 80)
+        ys, xs = np.where(magenta)
+        check("banner inside bottom safe area max75 width", len(xs) > 0 and xs.max() - xs.min() + 1 <= 272 and ys.min() >= 485 and ys.max() < 576)
+        anchor = captions.caption_anchor(clip, {}, brand)
+        check("default caption avoids slots", anchor["derived"] and anchor["position"] + 102 / 1920 < .76 and anchor["position"] - 102 / 1920 > .345 + 56 / 1920)
+        check("explicit caption anchor wins", captions.caption_anchor(clip, {"position": .78}, brand) == {"position": .78, "derived": False, "explicit": True})
+        for invalid in ({"seam_handle": {"size": -1}}, {"seam_handle": {"y": float("nan")}}, {"bottom_banner": {"width": .76}}, {"outro": {"generate": {"unknown": True}}}, {"hook": {"micro_zoom": 1}}):
+            try:
+                config.validate_branding(invalid)
+            except ValueError:
+                check("new branding validation " + str(invalid), True)
+            else:
+                check("new branding validation " + str(invalid), False)
+        # Animate crop and punch independently; identity after .35s must be pixel-exact.
+        grid = root / "grid.mp4"
+        run(["-f", "lavfi", "-i", "color=black:s=180x320:r=30:d=1.4,drawbox=x=65:y=120:w=50:h=80:color=white:t=fill", "-c:v", "libx264", "-preset", "ultrafast", str(grid)])
+        small = (180, 320)
+        base = reframe.filter_graph("manual", size=small, source_size=small, crop_keys=[[0, .5, .5, 1], [1.3, .5, .5, 1.2]])
+        punch = reframe.filter_graph("manual", size=small, source_size=small, crop_keys=[[0, .5, .5, 1], [1.3, .5, .5, 1.2]], micro_zoom=True)
+        def graph_frame(graph, at):
+            raw = run(["-i", str(grid), "-filter_complex_threads", "1", "-filter_complex", graph, "-map", "[v]", "-ss", str(at), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+            return np.frombuffer(raw, np.uint8).reshape(320, 180, 3)
+        area = lambda pixels: ((pixels[:, :, 0] > 200) & (pixels[:, :, 1] > 200)).sum()
+        check("punch frame .2 increases gameplay scale with animated crop", area(graph_frame(punch, .2)) > area(graph_frame(base, .2)) * 1.04)
+        check("punch after .35 identical pixels with animated crop", np.array_equal(graph_frame(punch, 1), graph_frame(base, 1)))
+        thumb = root / "thumb.jpg"
+        run(["-i", str(source), "-frames:v", "1", str(thumb)])
+        generated = {"enabled": True, "path": "", "generate": {"enabled": True, "channel": "Test Channel", "cta_text": "Ikuti"}, "cta": {"enabled": True, "x": .5, "y": .7}, "transition": "dissolve", "hex": True}
+        card = vfx.generated_outro(thumb, generated, small)
+        stamp = card.stat().st_mtime_ns
+        pixels = frame(card, size=small)
+        check("generated outro valid cached image", pixels.shape == (320, 180, 3) and vfx.generated_outro(thumb, generated, small) == card and card.stat().st_mtime_ns == stamp)
+        check("generated CTA button under cursor target", pixels[224, 90, 0] > 180 and pixels[224, 90, 1] > 130)
+        sound = root / "click.wav"
+        run(["-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:duration=0.2", str(sound)])
+        output = root / "generated.mp4"
+        render_clip(source, info, {"start": 0, "end": 1}, [], output, captions=False, size=small,
+            branding={"outro": generated, "sfx": {"click": {"enabled": True, "path": str(sound)}}})
+        check("generated outro uses dissolve CTA SFX existing slot", abs(probe(output).duration - 3.25) < .04 and has_audio(output))
+        raw = run(["-i", str(output), "-vn", "-ar", "48000", "-ac", "1", "-f", "f32le", "pipe:1"])
+        pcm = np.frombuffer(raw, np.float32)
+        check("generated outro click SFX audible at existing cursor time", np.sqrt(np.mean(pcm[round(1.8*48000):round(1.9*48000)]**2)) > .02)
+        # New fields disabled must leave original graph/ASS byte-identical.
+        legacy = {"watermark": {"enabled": False}, "hook": {"enabled": False}}
+        check("M2 defaults graph byte identical", reframe._branding_graph(base, legacy, grid, 1, small) == reframe._branding_graph(base, config.merge_branding(config.BRANDING_DEFAULTS, legacy), grid, 1, small))
+        p, q = root / "legacy.ass", root / "defaults.ass"
+        build_ass([], p, 0, 1)
+        build_ass([], q, 0, 1, seam_handle=config.BRANDING_DEFAULTS["seam_handle"], hook_style=config.BRANDING_DEFAULTS["hook"])
+        check("M2 defaults ASS byte identical", p.read_bytes() == q.read_bytes())
+        check("punch stays before media overlays", reframe.filter_graph("scale", size=small, micro_zoom=True,
+            overlay="[ovin]null[ovout]").index("sin(PI") < reframe.filter_graph("scale", size=small, micro_zoom=True,
+            overlay="[ovin]null[ovout]").index("[ovin]"))
+        try:
+            config.validate_branding({"bottom_banner": {"enabled": True, "path": str(root / "missing.png")}})
+        except ValueError as error:
+            check("banner missing file matches watermark error style", str(error) == f"bottom_banner file not found: {root / 'missing.png'}")
+        else:
+            check("banner missing file matches watermark error style", False)
+        projects = root / "projects"
+        projects.mkdir()
+        with patch.object(project, "PROJECTS_DIR", projects), patch.object(web, "effective_branding", return_value=config.BRANDING_DEFAULTS), patch.object(web, "load_branding", return_value=config.BRANDING_DEFAULTS):
+            p = project.create(source, str(source))
+            pid = p["id"]
+            client = TestClient(web.app, base_url="http://127.0.0.1")
+            clips = [client.post(f"/api/projects/{pid}/clips", json={"start": 0, "end": 1, "title": str(i)}).json() for i in range(3)]
+            ids = [c["id"] for c in clips]
+            client.patch(f"/api/projects/{pid}/clips/{ids[1]}", json={"selected": False})
+            check("template list exposes thumbnail geometry", len(client.get("/api/layout-templates").json()["templates"]) == 6 and all(t["preview"]["zones"] for t in client.get("/api/layout-templates").json()["templates"]))
+            check("unknown template HTTP400", client.post(f"/api/projects/{pid}/clips/{ids[0]}/template", json={"id": "missing"}).status_code == 400)
+            result = client.post(f"/api/projects/{pid}/clips/{ids[0]}/template", json={"id": "streamer_stack"})
+            check("single template persisted and anchor exposed", result.status_code == 200 and result.json()["clip"]["crop"]["template"] == project.load(pid)["clips"][0]["crop"]["template"] == "streamer_stack" and result.json()["caption_anchor"]["derived"])
+            result = client.post(f"/api/projects/{pid}/template", json={"id": "reverse_stack", "clip_ids": ids[1:]})
+            current = project.load(pid)["clips"]
+            check("batch template only requested ids including discarded", result.status_code == 200 and [c["crop"].get("template") for c in current] == ["streamer_stack", "reverse_stack", "reverse_stack"])
+            client.post(f"/api/projects/{pid}/template", json={"id": "cinema_pip"})
+            check("batch default only kept clips", [c["crop"].get("template") for c in project.load(pid)["clips"]] == ["cinema_pip", "reverse_stack", "cinema_pip"])
+            with patch.object(web.face, "layout_faces", return_value=[]) as detector:
+                result = client.post(f"/api/projects/{pid}/clips/{ids[0]}/template", json={"id": "streamer_stack", "detect_faces": True})
+                check("empty face sampling keeps sane static panes", result.status_code == 200 and detector.call_count == 1 and result.json()["clip"]["crop"]["layout"]["panes"][0]["src"] == config._FACECAM)
+                fallback = result.json()["clip"]
+                render_clip(source, info, fallback, [], root / "fallback.mp4", mode="layout", layout=fallback["crop"]["layout"], size=(180, 320), captions=False)
+                check("no-face template still renders", probe(root / "fallback.mp4").duration >= 1)
+            from contextlib import contextmanager
+            from types import SimpleNamespace
+            @contextmanager
+            def empty_detector(*args):
+                yield SimpleNamespace(detect=lambda image: SimpleNamespace(detections=[]))
+            with patch.object(web.face, "_detector", empty_detector):
+                check("real face sampling decode empty detector fallback", web.face.layout_faces(source, info.width, info.height, 0, .2) == [])
+            check("actual detector finds no faces in synthetic video", web.face.layout_faces(source, info.width, info.height, 0, .2) == [])
+            fakefaces = [{"x": .1, "y": .1, "w": .2, "h": .3}, {"x": .6, "y": .1, "w": .2, "h": .3}]
+            with patch.object(web.face, "layout_faces", return_value=fakefaces), patch.object(web.face, "track_box", side_effect=lambda *args, **kwargs: [{"t": 0, **args[5]}]):
+                result = client.post(f"/api/projects/{pid}/clips/{ids[0]}/template", json={"id": "podcast_grid", "detect_faces": True})
+                check("podcast reuses face sampling and per-pane tracking", result.status_code == 200 and all(pane.get("track") for pane in result.json()["clip"]["crop"]["layout"]["panes"]))
+            before = project.load(pid)["clips"][0]["crop"]
+            result = client.patch(f"/api/projects/{pid}/clips/{ids[0]}", json={"crop": before})
+            check("crop PATCH whitelist retains template", result.status_code == 200 and result.json()["crop"]["template"] == "podcast_grid")
+            result = client.patch(f"/api/projects/{pid}/clips/{ids[0]}", json={"crop": {"mode": "center", "template": "bad"}})
+            check("crop PATCH rejects unknown template", result.status_code == 400)
+            queued = []
+            def submit(kind, pid, work):
+                queued.append(work)
+                return {"job": {"kind": kind}}
+            with patch.object(web, "_submit", side_effect=submit):
+                result = client.post(f"/api/projects/{pid}/template", json={"id": "streamer_stack", "clip_ids": ids[:1], "detect_faces": True})
+                check("batch detection scheduled as template job", result.status_code == 200 and result.json()["job"]["kind"] == "template")
+            import threading
+            with patch.object(web.face, "layout_faces", return_value=[]):
+                job = SimpleNamespace(cancel=threading.Event(), project_id=pid, stage="", message="", progress=0)
+                with patch.object(web, "_event"):
+                    result = queued[0](job)
+                check("template job result contract", result["clip_ids"] == ids[:1] and result["template"] == "streamer_stack" and len(result["clips"]) == 1)
+            import queue
+            jobs = queue.Queue()
+            job = web.Job("m2template", "template", pid)
+            jobs.put((job, lambda j: result))
+            jobs.put(None)
+            web._consume(jobs)
+            check("template worker publishes full result", job.status == "done" and job.result["clip_ids"] == ids[:1] and job.result["template"] == "streamer_stack")
+            with patch.object(web, "effective_branding", return_value=config.merge_branding(config.BRANDING_DEFAULTS, brand)), patch.object(web, "load_branding", return_value=config.merge_branding(config.BRANDING_DEFAULTS, brand)):
+                check("bottom banner media preview", client.get(f"/media/branding/bottom-banner?pid={pid}").content == banner.read_bytes())
+
+
+@patch("clipx.gpu.encoder", return_value=None)
+def test_milestone_timeline(_encoder):
+    import copy
+    import math
+    from array import array
+    from clipx import timeline as tl, reframe, project, web
+    from fastapi.testclient import TestClient
+    print("milestone timeline")
+    legacy = {"start": 0, "end": 6, "cuts": [[1, 2], [4, 5]], "splits": [3]}
+    base = tl.from_legacy({"start": 0, "end": 6})
+    migrated = tl.from_legacy(legacy)
+    check("timeline legacy migration holes", tl.foldable(migrated, 0, 6) == legacy["cuts"])
+    check("timeline legacy migration splits", [(s["src_start"], s["src_end"]) for s in migrated["segments"]] == [(0, 1), (2, 3), (3, 4), (5, 6)])
+    check("timeline leading trailing fold", tl.foldable(tl.settings({**base, "segments": [{"id": "s", "src_start": 1, "src_end": 5}]}, 0, 6), 0, 6) == [[0, 1], [5, 6]])
+
+    def make(segments, **extra):
+        return tl.settings({**base, "segments": segments, **extra}, 0, 6)
+
+    edited = make([{"id": "s1", "src_start": 2, "src_end": 4, "speed": 2, "transition_out": {"type": "fade", "duration": .3}},
+                   {"id": "s2", "src_start": 0, "src_end": 2, "speed": .5}])
+    p = tl.plan(edited, 30)
+    check("timeline speed fade frames", [r["frames"] for r in p["runs"]] == [30, 120] and p["runs"][0]["fade"] == .3 and p["total"] == 4.7)
+    check("timeline frame sum", round(p["total"] * 30) == sum(r["frames"] + round(r["gap"] * 30) - round(r["fade"] * 30) for r in p["runs"]))
+    gap = make([{"id": "s1", "src_start": 0, "src_end": .1, "transition_out": {"type": "fade", "duration": 2}},
+                {"id": "s2", "src_start": 1, "src_end": 2, "gap": .25}], magnet=False)
+    check("timeline gap cancels fade and rounds half up", tl.plan(gap, 30)["runs"][1]["gap"] == 8 / 30 and tl.plan(gap, 30)["runs"][0]["fade"] == 0)
+    clamp = copy.deepcopy(gap)
+    clamp["segments"][1]["gap"] = 0
+    check("timeline fade clamps short runs", tl.plan(clamp, 30)["runs"][0]["fade"] == 1 / 30)
+    oneframe = make([{"id": "s1", "src_start": 0, "src_end": .1, "speed": 2, "transition_out": {"type": "fade"}}, {"id": "s2", "src_start": 1, "src_end": 2}])
+    check("timeline fade leaves at least one frame", tl.plan(oneframe, 10)["runs"][0]["fade"] == 0)
+    check("timeline gap reverse lookup", tl.out_to_src(tl.plan(gap, 30), .2) is None)
+    for t in (0, .5, 1.9, 2, 2.5, 3):
+        for o in tl.src_to_out(p, t):
+            # Incoming owns overlap; only non-overlap occurrences round-trip.
+            if o < .7 or t < 2:
+                check(f"timeline roundtrip {t}", abs(tl.out_to_src(p, o) - t) < 1e-9)
+    check("timeline incoming owns transition", tl.out_to_src(p, .8) == (.8 - .7) * .5)
+    check("timeline outside output", tl.out_to_src(p, -1) is None and tl.out_to_src(p, p["total"]) is None)
+    words = [{"i": i, "w": word, "s": s, "e": e} for i, (word, s, e) in enumerate([
+        ("alpha", .2, .4), ("beta", .8, 1), ("gone", 4.5, 4.8), ("gamma", 2.2, 2.4), ("delta", 3.2, 3.4)])]
+    words.sort(key=lambda w: w["s"])
+    duplicate = make([{"id": "a", "src_start": 2, "src_end": 4, "speed": 2},
+                      {"id": "b", "src_start": 0, "src_end": 2}, {"id": "c", "src_start": 0, "src_end": 2}],
+                     speakers=[[.7, 1.5, 2]], breaks=[.7])
+    mapped = tl.remap_words(words, tl.plan(duplicate, 30), duplicate["speakers"], duplicate["breaks"])
+    check("timeline captions reorder speed duplicate cutout", [w["w"] for w in mapped] == ["gamma", "delta", "alpha", "beta", "alpha", "beta"] and abs(mapped[0]["s"] - .1) < 1e-9)
+    check("timeline caption speaker break per occurrence", sum(w["br"] for w in mapped) == 2 and [w["sp"] for w in mapped] == [1, 1, 1, 2, 1, 2])
+    keys = tl.remap_keys([[0, 0], [6, 1]], tl.plan(duplicate, 30))
+    check("timeline keyframe hard jump", any(abs(a[0] - b[0]) < 2e-6 and abs(a[1] - b[1]) > .3 for a, b in zip(keys, keys[1:])))
+    check("timeline keyframe cap", len(tl.remap_keys([[i / 100, i / 600] for i in range(601)], tl.plan(duplicate, 30))) == 80)
+    preserved = tl.settings({**base, "speakers": [[10, 12, 2]], "breaks": [20]}, 0, 6)
+    check("timeline source labels survive trim", preserved["speakers"] == [[10, 12, 2]] and preserved["breaks"] == [20])
+    invalid = [({**base, "unknown": 1}), ({**base, "magnet": 1}), ({**base, "tracks": []}),
+               ({**base, "segments": []}), ({**base, "segments": base["segments"] * 31}),
+               ({**base, "speakers": [[0, 2, 1], [1, 3, 2]]}), ({**base, "breaks": [1, 1]}),
+               ({**base, "audio": [{"id": "a", "track_id": "trk_main", "src_start": 0, "src_end": 1, "tl_start": 0}]})]
+    for field, value in (("speed", .49), ("speed", float("nan")), ("volume", 3), ("mute", 0), ("gap", 1), ("effect", "bad"), ("src_end", .01), ("transition_out", {"type": "bad"})):
+        invalid.append({**base, "segments": [{**base["segments"][0], field: value}]})
+    for i, value in enumerate(invalid):
+        try:
+            tl.settings(value, 0, 6)
+        except ValueError as error:
+            check(f"timeline validation {i}", str(error).startswith("timeline: "))
+        else:
+            check(f"timeline validation {i}", False)
+    vectors = []
+    for i, value in enumerate((base, migrated, edited, gap, clamp, duplicate)):
+        fp = 30 if i % 2 == 0 else 24
+        planned = tl.plan(value, fp)
+        st, ot = [0, .25, .8, 1.5, 2.5, 5.5], [-.1, 0, .2, .8, 1, 2, 4.5, planned["total"]]
+        vectors.append({"clip": {"start": 0, "end": 6}, "timeline": value, "words": words,
+                        "speakers": value["speakers"], "breaks": value["breaks"], "fps": fp,
+                        "plan": planned, "src_times": st, "src_to_out": [tl.src_to_out(planned, t) for t in st],
+                        "out_times": ot, "out_to_src": [tl.out_to_src(planned, t) for t in ot],
+                        "remap_words": tl.remap_words(words, planned, value["speakers"], value["breaks"]),
+                        "legacy_clip": legacy, "from_legacy": migrated, "foldable": tl.foldable(value, 0, 6)})
+    parity = Path(os.environ["TEMP"]) / "opencode" / "m34-vectors.json"
+    parity.write_text(json.dumps(vectors, indent=2, allow_nan=False), encoding="utf-8")
+    check("timeline parity vectors", len(json.loads(parity.read_text())) == 6)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = root / "timeline-source.mp4"
+        # Two beeps away from transition; testsrc2 changes plus red/blue distinguish source order.
+        subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=s=160x96:r=30:d=6,drawbox=c=red:t=fill:enable='lt(t,2)',drawbox=c=blue:t=fill:enable='gte(t,2)'",
+                        "-f", "lavfi", "-i", "aevalsrc=0.6*sin(2*PI*1000*t)*(between(t\\,0.5\\,0.65)+between(t\\,2.5\\,2.65)):s=48000:d=6",
+                        "-c:v", "libx264", "-threads", "1", "-c:a", "aac", str(source)], check=True, creationflags=CREATE_NO_WINDOW)
+        info = probe(source)
+        paths = []
+        for name, clip in (("legacy", legacy), ("folded", {**legacy, "cuts": [], "splits": [], "timeline": migrated})):
+            def capture(*args, **kwargs):
+                paths.append((args[4], args[3], kwargs["audio_label"]))
+            with patch.object(reframe, "render", side_effect=capture):
+                render_clip(source, info, clip, words, root / (name + ".mp4"), mode="center", size=(160, 96), captions=False)
+        check("timeline folded legacy byte identical graph", paths[0] == paths[1])
+        from PIL import Image
+        for suffix in (".png", ".jpg"):
+            Image.new("RGB", (8, 8), "red").save(source.with_suffix(suffix))
+        layered = reframe.overlay_settings([
+            {"id": "txtfirst", "kind": "text", "text": "first", "start": 0, "end": 1},
+            {"id": "mediaone", "kind": "image", "path": str(source.with_suffix(".png")), "start": 0, "end": 1},
+            {"id": "txtlast", "kind": "text", "text": "last", "start": 0, "end": 1},
+            {"id": "mediatwo", "kind": "image", "path": str(source.with_suffix(".jpg")), "start": 0, "end": 1}], 4)
+        media_graph, media_inputs, _ = reframe._overlay_graph([o for o in layered if o["kind"] != "text"], 1, (160, 96))
+        graph = reframe.filter_graph("scale", ass_name="layers.ass", size=(160, 96), overlay=media_graph)
+        layer_ass = root / "layers.ass"
+        build_ass([], layer_ass, 0, 4, overlays=layered)
+        dialogues = [line for line in layer_ass.read_text().splitlines() if line.startswith("Dialogue:")]
+        check("overlay layerOrder media array order then text", media_inputs == [Path(o["path"]) for o in layered if o["kind"] != "text"]
+              and "[ovin][ov0]overlay=" in graph and "[ovb0][ov1]overlay=" in graph and "[ovout]subtitles=layers.ass" in graph
+              and len(dialogues) == 2 and dialogues[0].startswith("Dialogue: 10,") and dialogues[0].endswith("first") and dialogues[1].startswith("Dialogue: 12,") and dialogues[1].endswith("last"))
+        ass_a, ass_b = root / "a.ass", root / "b.ass"
+        from clipx.captions import remap_cuts
+        build_ass(remap_cuts(words, legacy["cuts"]), ass_a, 0, 4)
+        build_ass(remap_cuts(words, tl.foldable(migrated, 0, 6)), ass_b, 0, 4)
+        check("timeline folded legacy byte identical ASS", ass_a.read_bytes() == ass_b.read_bytes())
+        duplicate["tracks"].insert(1, {"id": "text2", "type": "text", "name": "Second", "speaker": 2, "muted": False, "locked": False, "color": "#123456"})
+        build_ass(mapped, ass_a, 0, 5, tracks=duplicate["tracks"], style={"active_mode": "none"})
+        text = ass_a.read_text(encoding="utf-8")
+        check("timeline ASS speaker layers and color", "Dialogue: 50," in text and "Dialogue: 49," in text and "&H563412&" in text)
+        duplicate["tracks"][1]["muted"] = True
+        build_ass(mapped, ass_b, 0, 5, tracks=duplicate["tracks"])
+        check("timeline ASS muted speaker hidden", "beta" not in ass_b.read_text(encoding="utf-8"))
+        target = root / "timeline.mp4"
+        render_clip(source, info, {"start": 0, "end": 6, "timeline": edited}, [], target, mode="center", size=(160, 96), captions=False)
+        streams = json.loads(subprocess.check_output([str(Path(find_ffmpeg()).with_name("ffprobe.exe")), "-v", "error", "-show_streams", "-of", "json", str(target)], creationflags=CREATE_NO_WINDOW))["streams"]
+        durations = {s["codec_type"]: float(s["duration"]) for s in streams}
+        check("timeline measured A/V durations within one frame", all(abs(t - p["total"]) <= 1 / 30 + 1e-6 for t in durations.values()) and abs(durations["video"] - durations["audio"]) <= 1 / 30)
+        pcm = subprocess.check_output([find_ffmpeg(), "-v", "error", "-i", str(target), "-vn", "-f", "s16le", "-ar", "48000", "-ac", "1", "-"], creationflags=CREATE_NO_WINDOW)
+        samples = array("h", pcm)
+        onsets = []
+        active = False
+        for i in range(0, len(samples), 240):
+            block = samples[i:i + 240]
+            loud = math.sqrt(sum(v * v for v in block) / max(1, len(block))) > 1000
+            if loud and not active:
+                onsets.append(i / 48000)
+            active = loud
+        expected = [.25, 1.7]
+        errors = [min(abs(o - e) for o in onsets) for e in expected]
+        print(f"timeline sync measured: durations={durations}, beep_onsets={onsets}, onset_errors_ms={[e * 1000 for e in errors]}")
+        # Native atempo WSOLA smears onset: measured 45 ms at 0.5x, within ITU-R BT.1359 audio-lead tolerance.
+        check("timeline measured speed beep onsets within 50 ms", max(errors) <= .050)
+        pixel = subprocess.check_output([find_ffmpeg(), "-v", "error", "-i", str(target), "-frames:v", "1", "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], creationflags=CREATE_NO_WINDOW)
+        check("timeline reorder first pixel blue", pixel[2] > 150 and pixel[0] < 60)
+        unity = make([{"id": "a", "src_start": 2, "src_end": 4}, {"id": "b", "src_start": 0, "src_end": 2}])
+        render_clip(source, info, {"start": 0, "end": 6, "timeline": unity}, [], root / "unity.mp4", mode="center", size=(160, 96), captions=False)
+        raw = subprocess.check_output([find_ffmpeg(), "-v", "error", "-i", str(root / "unity.mp4"), "-vn", "-f", "s16le", "-ar", "48000", "-ac", "1", "-"], creationflags=CREATE_NO_WINDOW)
+        a = array("h", raw)
+        onset = next(i / 48000 for i in range(0, 48000, 240) if sum(v * v for v in a[i:i + 240]) / 240 > 1000000)
+        check("timeline measured 1x beep onset within 25ms", abs(onset - .5) <= .025 + 1e-9)
+        print(f"timeline unity onset={onset:.3f}, error_ms={abs(onset - .5) * 1000:.3f}")
+        gapped = make([{"id": "a", "src_start": 2, "src_end": 2.5, "gap": .2}, {"id": "b", "src_start": 0, "src_end": .5, "gap": .3}], magnet=False)
+        render_clip(source, info, {"start": 0, "end": 6, "timeline": gapped}, [], root / "gap.mp4", mode="center", size=(160, 96), captions=False)
+        pixel = subprocess.check_output([find_ffmpeg(), "-v", "error", "-i", str(root / "gap.mp4"), "-frames:v", "1", "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], creationflags=CREATE_NO_WINDOW)
+        check("timeline gap black and duration measured", max(pixel) < 5 and abs(probe(root / "gap.mp4").duration - 1.5) < 1 / 30)
+        detached = copy.deepcopy(unity)
+        for s in detached["segments"]:
+            s["mute"] = True
+        detached["audio"] = [{"id": "detached", "track_id": "trk_audio_1", "src_start": 0, "src_end": 1, "tl_start": .5, "speed": 1, "volume": .5}]
+        captured = []
+        def capture_graph(*args, **kwargs):
+            captured.append((args[4], kwargs))
+        branding = {"intro": {"enabled": True, "path": str(source)}}
+        pip = {"id": "pip123", "kind": "video", "path": str(source), "start": .1, "end": .4, "src_in": 0, "volume": 1, "mute": False, "x": .5, "y": .5, "w": .2, "opacity": 1}
+        with patch.object(reframe, "render", side_effect=capture_graph):
+            render_clip(source, info, {"start": 0, "end": 6, "timeline": detached, "overlays": [pip]}, [], root / "mix.mp4", mode="center", size=(160, 96), captions=False, branding=branding)
+        graph, options = captured[-1]
+        check("timeline run branding overlay detached input order", len(options["extra_inputs"]) == 5 and "[3:v]" in graph and "[4:v]" in graph and "[5:a]" in graph)
+        check("timeline linked mute and detached mix", "atempo=1,volume=0," in graph and "adelay=500|500" in graph and "normalize=0:duration=first[dtla]" in graph)
+        render_clip(source, info, {"start": 0, "end": 6, "timeline": detached}, [], root / "detach.mp4", mode="center", size=(160, 96), captions=False)
+        check("timeline detached real duration", abs(probe(root / "detach.mp4").duration - 4) < 1 / 30)
+        detached["tracks"][-1]["muted"] = True
+        with patch.object(reframe, "render", side_effect=capture_graph):
+            render_clip(source, info, {"start": 0, "end": 6, "timeline": detached}, [], root / "muted.mp4", mode="center", size=(160, 96), captions=False)
+        check("timeline detached muted track omits input", len(captured[-1][1]["extra_inputs"]) == 2)
+        with patch.object(reframe, "render", side_effect=capture_graph):
+            render_clip(source, info, {"start": 0, "end": 6, "timeline": edited}, [], root / "plain.mp4", mode="source", captions=False)
+        check("timeline plain ignores timeline", not captured[-1][1]["extra_inputs"] and "[tlv]" not in captured[-1][0])
+        try:
+            render_clip(source, info, {"start": 0, "end": 6, "timeline": edited, "splits": [1]}, [], root / "bad.mp4", captions=False)
+        except ValueError as error:
+            check("timeline render rejects legacy edits", str(error) == "timeline replaces cuts and splits")
+        else:
+            check("timeline render rejects legacy edits", False)
+        silent = root / "silent.mp4"
+        subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-i", str(source), "-an", "-c:v", "copy", str(silent)], check=True, creationflags=CREATE_NO_WINDOW)
+        render_clip(silent, info, {"start": 0, "end": 6, "timeline": edited}, [], root / "silent-render.mp4", mode="center", size=(160, 96), captions=False, branding={"intro": {"enabled": True, "path": str(silent)}})
+        check("timeline no-source-audio joins branding silence", has_audio(root / "silent-render.mp4") and abs(probe(root / "silent-render.mp4").duration - 10.7) < 1 / 30)
+        for effect in ("slow_zoom", "shake", "flash", "vivid"):
+            effect_tl = make([{"id": "s", "src_start": 0, "src_end": .4, "effect": effect}])
+            render_clip(source, info, {"start": 0, "end": 6, "timeline": effect_tl}, [], root / (effect + ".mp4"), mode="center", size=(160, 96), captions=False)
+            check("timeline real effect " + effect, probe(root / (effect + ".mp4")).duration >= .39)
+        for transition in ("fadewhite", "fadeblack", "slideleft"):
+            transition_tl = copy.deepcopy(edited)
+            transition_tl["segments"][0]["transition_out"]["type"] = transition
+            render_clip(source, info, {"start": 0, "end": 6, "timeline": transition_tl}, [], root / (transition + ".mp4"), mode="center", size=(160, 96), captions=False)
+            check("timeline real transition " + transition, abs(probe(root / (transition + ".mp4")).duration - 4.7) <= 1 / 30)
+        with patch.object(reframe, "render", side_effect=capture_graph):
+            render_clip(source, info, {"start": 0, "end": 6, "timeline": edited}, [], root / "crop.mp4", mode="manual", keyframes=[[0, .1], [6, .9, .5, 2]], size=(96, 160), captions=False)
+        check("timeline mixed crop keys remap graph", "[tlv]" in captured[-1][0] and "0.699998" in captured[-1][0])
+        tracked_layout = {"panes": [{"src": {"x": 0, "y": 0, "w": .5, "h": 1}, "dst": {"x": 0, "y": 0, "w": 1, "h": 1},
+                         "track": {"keys": [{"t": 0, "x": 0, "y": 0, "w": .5, "h": 1}, {"t": 6, "x": .5, "y": 0, "w": .5, "h": 1}]}}]}
+        render_clip(source, info, {"start": 0, "end": 6, "timeline": edited}, [], root / "layout.mp4", mode="layout", layout=tracked_layout, size=(96, 160), captions=False)
+        check("timeline pane keys remap real render", abs(probe(root / "layout.mp4").duration - 4.7) < 1 / 30)
+        # Real HTTP calls only, no app server or browser.
+        with patch.object(project, "PROJECTS_DIR", root / "projects"), TestClient(web.app, base_url="http://127.0.0.1") as client:
+            created = project.create(source, str(source), name="timeline test")
+            pid = created["id"]
+            clip = client.post(f"/api/projects/{pid}/clips", json={"start": 0, "end": 6}).json()
+            url = f"/api/projects/{pid}/clips/{clip['id']}"
+            result = client.patch(url, json={"timeline": edited, "cuts": [], "splits": []})
+            check("timeline PATCH persists normalized", result.status_code == 200 and result.json()["timeline"] == edited)
+            overlay = {"id": "text123", "kind": "text", "text": "hello", "start": 0, "end": 5}
+            check("timeline overlay fit uses retimed length", client.patch(url, json={"overlays": [overlay]}).status_code == 400)
+            estimate = client.post(f"/api/projects/{pid}/estimate", json={"clips": [clip["id"]], "export": {"fps": 30}})
+            check("timeline estimate retimed length", estimate.status_code == 200 and estimate.json()["total"]["seconds"] == 4.7)
+            client.patch(url, json={"words": {"en": words}})
+            subtitles = client.post(url + "/subtitles", json={"lang": "en", "fmt": "srt"})
+            check("timeline subtitle export retimes and omits source cut", subtitles.status_code == 200 and "gone" not in Path(subtitles.json()["path"]).read_text() and "gamma" in Path(subtitles.json()["path"]).read_text())
+            check("timeline API cut conflict", client.patch(url, json={"cuts": [[1, 2]]}).status_code == 400)
+            check("timeline API split conflict", client.patch(url, json={"splits": [1]}).status_code == 400)
+            check("timeline API unknown key", client.patch(url, json={"timeline": {**edited, "bad": 1}}).status_code == 400)
+            check("timeline cutout guard", client.post(url + "/cutout", json={"box": {"x": 0, "y": 0, "w": 1, "h": 1}}).json().get("detail") == "Cutout needs a clip without timeline edits")
+            result = client.patch(url, json={"timeline": None})
+            check("timeline PATCH null deletes", result.status_code == 200 and "timeline" not in result.json() and "timeline" not in project.load(pid)["clips"][0])
+
+
+@patch("clipx.gpu.encoder", return_value=None)
+def test_timeline_followup(_encoder):
+    import hashlib
+    import queue
+    import copy
+    from clipx import timeline as tl, speakers, project, web, reframe
+    from clipx.transcribe import parse_srt
+    from clipx.captions import flatten_words
+    from fastapi.testclient import TestClient
+    print("timeline followup")
+    source_clip = {"start": 0, "end": 10.35}
+    base = tl.from_legacy(source_clip)
+    edited = copy.deepcopy(base)
+    edited["segments"][0]["effect"] = "vivid"
+    clip = {**source_clip, "timeline": edited}
+    check("timeline fixed plan fps length", tl.length(clip, 24) == tl.length(clip, 60) == 10.366666666666667)
+    tiny = tl.from_legacy({"start": 0, "end": 10, "cuts": [[2, 3], [3.05, 4]]})
+    check("timeline migration discards sub100ms pieces", len(tiny["segments"]) == 2)
+    many = tl.settings({**base, "segments": [{"id": f"s{i}", "src_start": (i % 6), "src_end": (i % 6) + .5, "effect": "vivid"} for i in range(12)]}, 0, 10.35)
+    plan = tl.plan(many, 30)
+    remapped = tl.remap_keys([[i * 10.35 / 79, i / 79] for i in range(80)], plan)
+    times = {k[0] for k in remapped}
+    check("timeline key thinning protects all 24 run edges", len(remapped) <= 80 and all(r["out_start"] in times and (r["out_end"] if i == 11 else r["out_end"] - 1e-6) in times for i, r in enumerate(plan["runs"])))
+    imported = parse_srt("1\n00:00:00,000 --> 00:00:01,000\nAlice: hello\n\n2\n00:00:01,000 --> 00:00:02,000\n[Speaker 2] hi\n\n3\n00:00:02,000 --> 00:00:03,000\n- hello\n\n4\n00:00:03,000 --> 00:00:04,000\n- bye")
+    labeled = flatten_words(imported)
+    detected = speakers.detect(None, {"start": 0, "end": 4}, labeled)
+    check("speaker imported prefixes retained as metadata", detected["method"] == "labels" and detected["tracks_needed"] == [1, 2, 3])
+    mixed = [{"w": "a", "s": 0, "e": .5, "speaker": "Alice"}, {"w": "b", "s": 1, "e": 1.5, "speaker": 1}]
+    check("speaker names do not collide with numeric labels", speakers.detect(None, {"start": 0, "end": 2}, mixed)["speakers"] == [[0, .5, 2], [1, 1.5, 1]])
+    from clipx.captions import effective_words
+    check("speaker metadata survives manual word edits", effective_words([{**mixed[0], "i": 0}], [{"w": "edit", "s": 0, "e": .5, "i": 0}], [0, 1])[0]["speaker"] == "Alice")
+    for name, clip_range, fixture in (
+        ("six label cap", {"start": 0, "end": 7}, [{"w": "x", "s": i, "e": i + .5, "speaker": f"name{i}"} for i in range(7)]),
+        ("500 span cap", {"start": 0, "end": 501}, [{"w": "x", "s": i, "e": i + .5, "speaker": i % 2 + 1} for i in range(501)]),
+        ("30 minute cap", {"start": 0, "end": 1801}, []),
+        ("5000 word cap", {"start": 0, "end": 2}, [{"w": "x", "s": 0, "e": 1}] * 5001),
+    ):
+        try:
+            speakers.detect(None, clip_range, fixture)
+        except ValueError:
+            check("speaker " + name, True)
+        else:
+            check("speaker " + name, False)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        video = root / "source.mp4"
+        subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=24:d=11", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=16000:duration=11", "-c:v", "libx264", "-threads", "1", "-c:a", "aac", str(video)], check=True, creationflags=CREATE_NO_WINDOW)
+        info = probe(video)
+        overlay = {"id": "txt123", "kind": "text", "text": "fit", "start": 0, "end": tl.length(clip)}
+        for fps in (24, 29.97, 60):
+            target = root / f"fps{fps}.mp4"
+            with patch.object(reframe.export_settings, "source_fps", return_value=fps):
+                render_clip(video, info, {**clip, "overlays": [overlay]}, [], target, mode="center", size=(160, 96), captions=False, export={"fps": "source" if fps == 29.97 else fps})
+            duration = probe(target).duration
+            print(f"timeline export fps={fps}: duration={duration}, plan={tl.length(clip)}")
+            check(f"timeline 30fps plan export {fps}", abs(duration - tl.length(clip)) <= 1 / fps + 1e-6)
+        gapped = tl.settings({**base, "magnet": False, "segments": [{"id": "a", "src_start": 2, "src_end": 3.13, "speed": .5}, {"id": "b", "src_start": 0, "src_end": 1.27, "speed": .5, "gap": .25}]}, 0, 10.35)
+        target = root / "gapped.mp4"
+        render_clip(video, info, {**source_clip, "timeline": gapped}, [], target, mode="center", size=(160, 96), captions=False, export={"fps": 30})
+        streams = json.loads(subprocess.check_output([str(Path(find_ffmpeg()).with_name("ffprobe.exe")), "-v", "error", "-show_streams", "-of", "json", str(target)], creationflags=CREATE_NO_WINDOW))["streams"]
+        v, a = next(s for s in streams if s["codec_type"] == "video"), next(s for s in streams if s["codec_type"] == "audio")
+        check("timeline 24fps slow gap exact frame count", int(v["nb_frames"]) == round(tl.plan(gapped, 30)["total"] * 30) and abs(float(v["duration"]) - float(a["duration"])) <= 1 / 30)
+        print(f"timeline 24fps slow gap: frames={v['nb_frames']}, video={v['duration']}, audio={a['duration']}")
+        adjacent = {"start": 0, "end": 10, "cuts": [[2, 3], [3, 4]]}
+        migrated = tl.from_legacy(adjacent)
+        targets = []
+        for name, c in (("legacy", adjacent), ("migrated", {"start": 0, "end": 10, "timeline": migrated})):
+            target = root / (name + ".mp4")
+            render_clip(video, info, c, [], target, mode="center", size=(160, 96), captions=False)
+            targets.append(target)
+        equal = abs(probe(targets[0]).duration - probe(targets[1]).duration) < 1e-9
+        for t in (.2, 2.5, 5):
+            pixels = [subprocess.check_output([find_ffmpeg(), "-v", "error", "-ss", str(t), "-i", str(target), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], creationflags=CREATE_NO_WINDOW) for target in targets]
+            equal = equal and hashlib.sha256(pixels[0]).digest() == hashlib.sha256(pixels[1]).digest()
+        check("timeline adjacent migrated cuts frame hashes identical", equal)
+        # Static symmetric red target makes zoom animation and centering measurable.
+        still = root / "zoom-source.mp4"
+        subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=160x96:r=30:d=2,drawbox=x=50:y=28:w=60:h=40:c=red:t=fill", "-c:v", "libx264", str(still)], check=True, creationflags=CREATE_NO_WINDOW)
+        zoom_tl = tl.from_legacy({"start": 0, "end": 2})
+        zoom_tl["segments"][0]["effect"] = "slow_zoom"
+        zoom_out = root / "zoom.mp4"
+        render_clip(still, probe(still), {"start": 0, "end": 2, "timeline": zoom_tl}, [], zoom_out, mode="center", size=(160, 96), captions=False)
+        import numpy as np
+        boxes = []
+        for t in (.033, 1.9):
+            raw = subprocess.check_output([find_ffmpeg(), "-v", "error", "-ss", str(t), "-i", str(zoom_out), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], creationflags=CREATE_NO_WINDOW)
+            frame = np.frombuffer(raw, dtype=np.uint8).reshape(96, 160, 3)
+            ys, xs = np.where((frame[:, :, 0] > 130) & (frame[:, :, 1] < 60))
+            boxes.append((int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())))
+        print(f"timeline slow_zoom red bounds: {boxes}")
+        check("timeline slow zoom animates centred", boxes[1][2] - boxes[1][0] > boxes[0][2] - boxes[0][0] and abs((boxes[1][0] + boxes[1][2]) / 2 - 79.5) <= 2 and abs((boxes[1][1] + boxes[1][3]) / 2 - 47.5) <= 2)
+        words = [{"w": "voice", "s": i + .1, "e": i + .85, "i": i} for i in range(6)]
+        for name, expression, count in (("two", "if(lt(mod(t,2),1),120,300)", 2), ("one", "120", 1)):
+            audio = root / (name + ".wav")
+            # Fundamental plus two harmonics; constant amplitude, alternating pitch per caption block.
+            wave = f"0.3*sin(2*PI*({expression})*t)+0.15*sin(4*PI*({expression})*t)+0.08*sin(6*PI*({expression})*t)"
+            subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", f"aevalsrc='{wave}':s=16000:d=6", str(audio)], check=True, creationflags=CREATE_NO_WINDOW)
+            result = speakers.detect(audio, {"start": 0, "end": 6}, words, {"max_words": 1})
+            check("speaker synthetic " + name, result["method"] == "voice" and len(result["tracks_needed"]) == count)
+            if count == 2:
+                check("speaker two voices aligned to blocks", result["speakers"] == [[w["s"], w["e"], i % 2 + 1] for i, w in enumerate(words)])
+        with patch.object(project, "PROJECTS_DIR", root / "projects"), TestClient(web.app, base_url="http://127.0.0.1") as client:
+            p = project.create(video, str(video))
+            c = client.post(f"/api/projects/{p['id']}/clips", json={"start": 0, "end": 10}).json()
+            url = f"/api/projects/{p['id']}/clips/{c['id']}"
+            response = client.patch(url, json={"cuts": [[2, 2.05]]})
+            check("user PATCH still rejects 50ms cut", response.status_code == 400)
+            folded = tl.from_legacy({"start": 0, "end": 10})
+            folded["segments"] = [folded["segments"][0], {**folded["segments"][0], "id": "b", "src_start": 5.05}]
+            folded["segments"][0]["src_end"] = 5
+            client.patch(url, json={"timeline": folded})
+            with patch.object(web, "_submit", return_value={"job": {"kind": "cutout"}}):
+                response = client.post(url + "/cutout", json={"box": {"x": 0, "y": 0, "w": 1, "h": 1}})
+            check("timeline folded short cut accepted by cutout", response.status_code == 200, response.text)
+            transcript = project.project_dir(p["id"]) / "transcript.json"
+            transcript.write_text(json.dumps(imported), encoding="utf-8")
+            queued = []
+            with patch.object(web.pipeline, "_transcript_path", return_value=transcript), patch.object(web, "_submit", side_effect=lambda kind, pid, work: (queued.append((kind, work)) or {"job": {"kind": kind}})):
+                before = project.load(p["id"])
+                response = client.post(url + "/speakers", json={"lang": "en"})
+            check("speaker API queued on main kind", response.status_code == 200 and queued[0][0] == "speakers")
+            job = web.Job("speakersqa", "speakers", p["id"])
+            jobs = queue.Queue()
+            jobs.put((job, queued[0][1]))
+            jobs.put(None)
+            web._consume(jobs)
+            check("speaker job result no clip mutation", job.status == "done" and job.result["method"] == "labels" and job.result["tracks_needed"] == [1, 2, 3] and project.load(p["id"]) == before)
+
+
+@patch("clipx.gpu.encoder", return_value=None)
+def test_timeline_actions(_encoder):
+    import copy
+    import math
+    import re
+    import numpy as np
+    from fastapi.testclient import TestClient
+    from clipx import timeline as tl, project, web, reframe
+    fixture = Path(os.environ["TEMP"]) / "opencode" / "m34-actions.json"
+    if not fixture.is_file():
+        raise AssertionError("m34-actions.json missing")
+    data = json.loads(fixture.read_text(encoding="utf-8-sig"))
+    cases = data["cases"] if isinstance(data, dict) else data
+    check("shared actions six cases", len(cases) == 6)
+
+    def seconds(value):
+        h, m, s = map(float, value.split(":"))
+        return h * 3600 + m * 60 + s
+
+    palette = [(220, 30, 30), (30, 210, 30), (30, 30, 220), (210, 210, 30), (210, 30, 210), (30, 210, 210)]
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = root / "actions-source.mp4"
+        duration = math.ceil(max(c["clip"]["end"] for c in cases)) + 1
+        colors = ",".join(f"drawbox=x=0:y=0:w=iw:h=ih:c=0x{r:02x}{g:02x}{b:02x}:t=fill:enable='gte(t,{i})*lt(t,{i + 1})'" for i in range(duration) for r, g, b in [palette[i % len(palette)]])
+        subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=160x96:r=30:d={duration},{colors}",
+                        "-f", "lavfi", "-i", f"aevalsrc='0.4*sin(2*PI*880*t)*between(mod(t,1),0.5,0.58)':s=48000:d={duration}",
+                        "-c:v", "libx264", "-threads", "1", "-c:a", "aac", str(source)], check=True, creationflags=CREATE_NO_WINDOW)
+        info = probe(source)
+        with patch.object(project, "PROJECTS_DIR", root / "projects"), TestClient(web.app, base_url="http://127.0.0.1") as client:
+            p = project.create(source, str(source))
+            for number, case in enumerate(cases):
+                name, clip = case["name"], copy.deepcopy(case["clip"])
+                created = client.post(f"/api/projects/{p['id']}/clips", json={"start": clip["start"], "end": clip["end"]})
+                check(name + " create", created.status_code == 200, created.text)
+                url = f"/api/projects/{p['id']}/clips/{created.json()['id']}"
+                response = client.patch(url, json={k: clip[k] for k in ("timeline", "cuts", "splits") if k in clip})
+                check(name + " PATCH validation", response.status_code == 200, response.text)
+                timeline = response.json()["timeline"]
+                clip["timeline"] = timeline
+                plan = tl.plan(timeline, tl.PLAN_FPS)
+                check(name + " preview total", abs(plan["total"] - case["plan_total"]) < 1e-8)
+                for sample in case["samples"]:
+                    actual = tl.out_to_src(plan, sample["out"])
+                    owner = next((r for r in reversed(plan["runs"]) if r["out_start"] <= sample["out"] < r["out_end"]), None)
+                    segment = timeline["segments"][owner["i"]] if owner else None
+                    check(name + " preview source", actual is None if sample["src"] is None else actual is not None and abs(actual - sample["src"]) < 1e-7)
+                    check(name + " preview segment/rate/effect/gap", sample["gap"] == (actual is None) and sample["segment"] == (segment["id"] if segment else None)
+                          and (segment is None or sample["rate"] == segment["speed"] and sample["effect"] == segment["effect"]))
+                target, ass = root / f"action{number}.mp4", []
+                real_ass = reframe.build_ass
+
+                def capture_ass(*args, **kwargs):
+                    result = real_ass(*args, **kwargs)
+                    ass.append(args[1].read_text(encoding="utf-8"))
+                    return result
+
+                words = clip.get("words") or []
+                if isinstance(words, dict):
+                    words = words.get("en", next(iter(words.values()), []))
+                with patch.object(reframe, "build_ass", side_effect=capture_ass):
+                    render_clip(source, info, clip, words, target, mode="center", size=(160, 96), style=case.get("style", clip.get("style")), export={"fps": 30})
+                dialogues = []
+                for line in "\n".join(ass).splitlines():
+                    if line.startswith("Dialogue: "):
+                        fields = line[len("Dialogue: "):].split(",", 9)
+                        dialogues.append({"text": re.sub(r"\{[^}]*\}", "", fields[9]).replace(r"\N", " "),
+                                          "start": seconds(fields[1]), "end": seconds(fields[2]), "layer": int(fields[0]), "raw": fields[9]})
+                check(name + " caption event count (muted absent)", len(dialogues) == len(case["captions"]), str(dialogues))
+                for event in case["captions"]:
+                    matches = [d for d in dialogues if d["text"] == event["text"] and d["layer"] == event["layer"]
+                               and abs(d["start"] - event["start"]) <= 1 / 30 + 1e-6 and abs(d["end"] - event["end"]) <= 1 / 30 + 1e-6]
+                    color = event["color"]
+                    if color:
+                        rgb = color.lstrip("#").upper()
+                        bgr = "&H" + rgb[4:6] + rgb[2:4] + rgb[0:2] + "&"
+                        matches = [d for d in matches if bgr in d["raw"].upper()]
+                    check(name + " caption text/time/layer/color", bool(matches), str(event))
+                check(name + " render duration", abs(probe(target).duration - plan["total"]) <= 1 / 30 + 1e-6)
+                # Flat source colours survive scale/zoom/vivid. Avoid transitions and source-colour boundaries.
+                eligible = []
+                for sample in case["samples"]:
+                    out = sample["out"]
+                    overlap = sum(r["out_start"] <= out < r["out_end"] for r in plan["runs"]) > 1
+                    if sample["src"] is None or not overlap and .12 < sample["src"] % 1 < .88 and sample["effect"] != "flash":
+                        eligible.append(sample)
+                check(name + " three clean source/gap probes", len(eligible) >= 3)
+                selected = [eligible[round(i * (len(eligible) - 1) / 2)] for i in range(3)]
+                selected += [s for s in case["samples"] if s["gap"] and s not in selected]
+                for sample in selected:
+                    raw = subprocess.check_output([find_ffmpeg(), "-v", "error", "-ss", str(sample["out"]), "-i", str(target), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], creationflags=CREATE_NO_WINDOW)
+                    frame = np.frombuffer(raw, dtype=np.uint8).reshape(96, 160, 3)
+                    pixel = np.median(frame[5:20, 5:20], axis=(0, 1))
+                    if sample["gap"]:
+                        check(name + " rendered gap black", float(pixel.max()) < 8)
+                    else:
+                        nearest = int(np.argmin(((np.array(palette) - pixel) ** 2).sum(axis=1)))
+                        check(name + " rendered source colour", nearest == int(sample["src"]) % len(palette), str((sample, pixel)))
+                muted = {t["id"] for t in timeline["tracks"] if t["muted"]}
+                windows = [{"id": a["id"], "out_start": a["tl_start"], "out_end": min(plan["total"], a["tl_start"] + (a["src_end"] - a["src_start"]) / a["speed"]), "src_start": a["src_start"]}
+                           for a in timeline["audio"] if a["track_id"] not in muted]
+                check(name + " detached preview windows", len(windows) == len(case["audio"]) and all(
+                    w["id"] == e["id"] and all(abs(w[k] - e[k]) < 1e-6 for k in ("out_start", "out_end", "src_start"))
+                    for w, e in zip(windows, case["audio"])), str((windows, case["audio"])))
+                if windows:
+                    raw = subprocess.check_output([find_ffmpeg(), "-v", "error", "-i", str(target), "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"], creationflags=CREATE_NO_WINDOW)
+                    pcm = np.frombuffer(raw, dtype=np.float32)
+                    blocks = np.sqrt(np.mean(pcm[:len(pcm) // 80 * 80].reshape(-1, 80) ** 2, axis=1))
+                    active = blocks > .025
+                    onsets = np.where(active & ~np.r_[False, active[:-1]])[0] * .005
+                    expected = []
+                    for a in timeline["audio"]:
+                        if a["track_id"] in muted or a["volume"] == 0:
+                            continue
+                        for second in range(math.floor(a["src_start"]), math.ceil(a["src_end"])):
+                            beep = second + .5
+                            if a["src_start"] <= beep < a["src_end"]:
+                                at = a["tl_start"] + (beep - a["src_start"]) / a["speed"]
+                                if at < plan["total"] - .08:
+                                    expected.append(at)
+                    check(name + " detached beep probes exist", bool(expected))
+                    check(name + " detached beeps within 50ms", all(len(onsets) and float(np.min(abs(onsets - t))) <= .050 + 1e-9 for t in expected), str((expected, onsets)))
+                    if all(s["mute"] for s in timeline["segments"]):
+                        check(name + " no duplicate linked audio", len(onsets) == len(expected), str((expected, onsets)))
+
+
 def main() -> int:
+    test_timeline_followup()
+    test_milestone_timeline()
+    test_milestone_two()
+    test_vfx()
+    test_revision_three()
+    test_typos()
+    test_crop_motion()
+    test_gallery()
+    test_url_analysis()
+    test_subtitle_fill()
     print(f"clipx checks (python {sys.version.split()[0]})")
     test_clip_validation()
+    test_hook_rules()
+    test_edge_snap()
+    test_analyze_hook_rules()
     test_json_extract()
     test_captions()
+    test_caption_v2()
+    test_m3_backend()
+    test_style_presets()
     test_face_expression()
     test_filters()
     test_slug()
@@ -1436,6 +3985,10 @@ def main() -> int:
     test_background()
     test_export_settings()
     test_gpu()
+    test_plain_cuts_transform()
+    test_overlays()
+    test_track_box()
+    test_timeline_actions()
     print(f"\n{PASSED} checks passed")
     return 0
 
