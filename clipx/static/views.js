@@ -7,8 +7,41 @@ let lastFormats = ["9:16"];
 // opts: { pid, project, clipIds (render order), formats, lang }. Listeners live on a child context closed with the dialog.
 const CODECS = { mp4: ["h264", "h265"], webm: ["vp9"], mkv: ["h264", "h265", "vp9"], mov: ["h264", "prores4444"] };
 const CODEC_NAME = { h264: "H.264", h265: "H.265 (HEVC)", vp9: "VP9", prores4444: "ProRes 4444" };
-const TEN_BIT = ["h265", "vp9", "prores4444"], ALPHA = ["vp9", "prores4444"];
-const EXPORT_DEFAULT = { container: "mp4", codec: "h264", fps: "source", bitrate: 8, ten_bit: false, dest: "", name: "" };
+const TEN_BIT = ["h265", "vp9", "prores4444"];
+const EXPORT_DEFAULT = { container: "mp4", codec: "h264", fps: "source", bitrate: 8, ten_bit: false, resolution: "1080", dest: "", name: "" };
+const EXPORT_PRESETS = [
+  { id: "balanced", name: "Siap Upload TikTok/Reels (1080p)", description: "MP4 jernih, siap dibagikan.", mode: "video", params: { container: "mp4", codec: "h264", fps: "source", bitrate: 8, ten_bit: false, resolution: "1080" } },
+  { id: "fast", name: "Hemat Kuota (720p)", description: "720p, 4 Mbps. File lebih ringan.", mode: "video", params: { container: "mp4", codec: "h264", fps: 30, bitrate: 4, ten_bit: false, resolution: "720" } },
+  { id: "plain", name: "Potongan Polos (Tanpa Edit)", description: "Ukuran sumber, tanpa caption, layout, atau efek.", mode: "plain", params: { container: "mp4", codec: "h264", fps: "source", bitrate: 8, ten_bit: false, resolution: "1080" } },
+];
+function zoneStyle(zone) {
+  const n = (v) => Math.max(0, Math.min(1, Number(v) || 0));
+  return "left:" + n(zone.x) * 100 + "%;top:" + n(zone.y) * 100 + "%;width:" + Math.min(n(zone.w), 1 - n(zone.x)) * 100 + "%;height:" + Math.min(n(zone.h), 1 - n(zone.y)) * 100 + "%";
+}
+function templateTiles(box, templates, active, choose) {
+  box.replaceChildren(...templates.map((item) => {
+    const label = item.id === ""
+      ? el("span", { class: "layout-auto-text" }, el("b", { text: item.name }), el("span", { class: "hint", text: item.description }))
+      : el("span", { text: item.name });
+    const button = el("button", { type: "button", class: "layout-tile", "data-template": item.id, "aria-pressed": String(item.id === active), title: item.description },
+      el("span", { class: "layout-mini", "aria-hidden": "true" }, ...(item.preview?.zones || []).map((zone) => el("i", { class: "zone zone-" + zone.role.replace(/[^a-z0-9_-]/gi, ""), style: zoneStyle(zone) }))),
+      label);
+    button.addEventListener("click", () => choose(item.id));
+    return button;
+  }));
+}
+const templateError = (error) => error.status === 400 ? "Template tidak tersedia. Muat ulang lalu pilih lagi." : error.status === 409 ? "Project sedang bekerja atau susunan gambar berubah. Tunggu, lalu coba lagi." : error.message;
+// ponytail: pending choices last until page reload; persist by job ID if restart recovery is needed.
+const pendingTemplates = new Map();
+const applyInitialTemplate = async (job) => {
+  const id = pendingTemplates.get(job.id);
+  if (!id || job.kind !== "analyze" || !["done", "error", "cancelled"].includes(job.status)) return;
+  pendingTemplates.delete(job.id);
+  if (job.status !== "done") return;
+  try { await api("/api/projects/" + job.project_id + "/template", { method: "POST", json: { id, detect_faces: false } }); window.dispatchEvent(new CustomEvent("clipx-template-applied", { detail: { pid: job.project_id } })); toast("Layout awal diterapkan."); }
+  catch (error) { toast(templateError(error)); }
+};
+Jobs.on(applyInitialTemplate);
 function sizeText(bytes) {
   if (!(bytes > 0)) return "-";
   const u = ["B", "KB", "MB", "GB", "TB"];
@@ -20,44 +53,72 @@ function timecode(seconds, fps) {
   const p = (n) => String(n).padStart(2, "0");
   return p(Math.floor(total / (3600 * f))) + ":" + p(Math.floor(total / (60 * f)) % 60) + ":" + p(Math.floor(total / f) % 60) + ":" + p(total % f);
 }
+function dismissDialog(ctx, dlg, close) {
+  ctx.on(dlg, "cancel", (event) => { event.preventDefault(); close(); });
+  ctx.on(dlg, "keydown", (event) => {
+    if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); close(); }
+  });
+  const outside = (event) => {
+    const b = dlg.getBoundingClientRect();
+    return event.target === dlg && (event.clientX < b.left || event.clientX > b.right || event.clientY < b.top || event.clientY > b.bottom);
+  };
+  let backdrop = false;
+  ctx.on(dlg, "pointerdown", (event) => { backdrop = outside(event); });
+  ctx.on(dlg, "click", (event) => { if (backdrop && outside(event)) close(); backdrop = false; });
+}
+
 function exportDialog(ctx, { pid, project, clipIds, formats, lang }) {
   const { root: dlg, els } = template("t-export");
+  const opener = document.activeElement;
   const dc = context();
   const clips = clipIds.map((id) => project.clips.find((c) => c.id === id)).filter(Boolean);
   let ex = { ...EXPORT_DEFAULT, ...(project.export || {}) };
   if (!(CODECS[ex.container] || []).includes(ex.codec)) ex = { ...ex, container: "mp4", codec: "h264" };
   let gpu = null, estCtl = null, done = false;
+  let mode = "video", subFmt = "srt";
+  formats = [formats.find((f) => CONFIG.formats.includes(f)) || CONFIG.formats[0] || "9:16"];
+  const src = project.source || {};
+  const srcWH = src.width > 0 && src.height > 0 ? [src.width, src.height] : null;
   const later = debouncer(300);
   const sep = /^[a-z]:\\/i.test(ex.dest || CONFIG.output_dir || "") ? "\\" : "/";
-  const total = clips.reduce((s, c) => s + (c.end - c.start), 0) * formats.length;
+  const seconds = clips.reduce((s, c) => s + (c.end - c.start), 0);
   const tcFps = () => (ex.fps === "source" ? 30 : ex.fps);
+  const outs = () => formats;
+  const press = (group, value) => group.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === value)));
+  els.fmts.replaceChildren(...CONFIG.formats.map((f) => el("button", { type: "button", text: f, "data-v": f })));
 
-  // preview: source video inside the picked clip; timeupdate drives the scrub (no rAF)
-  const video = els.video;
-  let pv = clips[0];
-  video.src = project.source_url;
-  els.clip.replaceChildren(...clips.map((c, i) => el("option", { value: c.id, text: (i + 1) + ". " + (c.title || "Clip") })));
-  els.clip.hidden = clips.length < 2;
-  const drawTc = () => {
-    const t = Math.max(0, video.currentTime - pv.start), len = pv.end - pv.start;
-    els.scrub.value = len > 0 ? Math.min(1, t / len) : 0;
-    els.tc.textContent = timecode(t, tcFps()) + " / " + timecode(len, tcFps());
+  const drawMode = () => {
+    const plain = mode === "plain", subs = mode === "subs";
+    press(els.mode, mode);
+    press(els.fmts, formats[0]);
+    press(els.subfmt, subFmt);
+    els.fmts.hidden = plain || (subs && subFmt === "srt");
+    els.subf.hidden = !subs;
+    els.vopts.hidden = subs;
+    els.ksize.hidden = els.kenc.hidden = els.defrow.hidden = subs;
+    els.subhint.textContent = subFmt === "srt" ? "Teks dengan waktu. Cocok untuk pemutar video dan halaman unggah."
+      : "Menjaga gaya dan posisi caption sesuai bentuk video.";
+    els.go.textContent = subs ? "Ekspor takarir" : plain ? "Ekspor video polos" : "Ekspor";
   };
-  const seekPv = (f) => { video.currentTime = pv.start + Math.max(0, Math.min(1, f)) * (pv.end - pv.start - 0.01); drawTc(); };
-  dc.on(video, "loadedmetadata", () => seekPv(0));
-  dc.on(video, "timeupdate", () => {
-    if (!video.paused && video.currentTime >= pv.end) { video.pause(); seekPv(0); }
-    drawTc();
+  dc.on(els.mode, "click", (event) => {
+    const button = event.target.closest("[data-v]");
+    if (!button || button.dataset.v === mode) return;
+    mode = button.dataset.v;
+    say(els.msg, null, "");
+    drawMode(); fill(); estimate();
   });
-  const playIcon = () => {
-    els.play.innerHTML = icon(video.paused ? "play-fill" : "pause-fill");
-    els.play.setAttribute("aria-label", video.paused ? "Play" : "Pause");
-  };
-  dc.on(video, "play", playIcon);
-  dc.on(video, "pause", playIcon);
-  dc.on(els.play, "click", () => { if (video.paused) video.play().catch(() => {}); else video.pause(); });
-  dc.on(els.scrub, "input", () => seekPv(Number(els.scrub.value)));
-  dc.on(els.clip, "change", () => { pv = clips.find((c) => c.id === els.clip.value) || clips[0]; video.pause(); seekPv(0); });
+  dc.on(els.fmts, "click", (event) => {
+    const button = event.target.closest("[data-v]");
+    if (!button) return;
+    formats = [button.dataset.v];
+    drawMode(); fill(); estimate();
+  });
+  dc.on(els.subfmt, "click", (event) => {
+    const button = event.target.closest("[data-v]");
+    if (!button) return;
+    subFmt = button.dataset.v;
+    drawMode(); fill();
+  });
 
   // settings
   const fill = () => {
@@ -65,43 +126,46 @@ function exportDialog(ctx, { pid, project, clipIds, formats, lang }) {
     els.codec.replaceChildren(...CODECS[ex.container].map((c) => el("option", { value: c, text: CODEC_NAME[c] })));
     els.codec.value = ex.codec;
     els.fps.value = String(ex.fps);
+    els.resolution.value = ex.resolution;
+    els.resolution.disabled = mode === "plain";
     els.bitrate.value = ex.bitrate;
     els.ratef.hidden = ex.codec === "prores4444";
     const tenOk = TEN_BIT.includes(ex.codec);
     els.ten.disabled = !tenOk;
     els.ten.checked = tenOk && ex.ten_bit;
-    els.tenhint.textContent = !tenOk ? "Needs H.265, VP9 or ProRes 4444." : ex.codec === "vp9" ? "Ignored when the background is transparent." : "Smoother gradients, larger files.";
+    els.tenhint.textContent = !tenOk ? "Perlu H.265, VP9, atau ProRes 4444." : "Warna lebih halus, file lebih besar.";
     if (document.activeElement !== els.name) els.name.value = ex.name;
     els.reset.hidden = !ex.dest;
     const dir = ex.dest || (CONFIG.output_dir ? CONFIG.output_dir + sep + (project.name || pid) : "");
-    const stem = (ex.name || "clip-title") + "-" + formats[0].replace(":", "x") + "." + ex.container;
-    els.path.textContent = dir ? dir + sep + stem : "Project renders folder" + sep + stem;
+    const stem = (ex.name || "clip-title") + "-" + (mode === "plain" ? "source" : formats[0].replace(":", "x")) + (mode === "plain" ? "-plain" : "") + "." + ex.container;
+    els.path.textContent = dir ? dir + sep + stem : "Folder hasil project" + sep + stem;
     els.path.title = els.path.textContent;
-    const cut = clips.filter((c) => c.bg_remove && c.bg_remove.enabled && (c.bg_remove.fill || "transparent") === "transparent").length;
-    els.bgnote.hidden = !cut;
-    els.bgnote.textContent = ALPHA.includes(ex.codec)
-      ? "Transparent background kept on " + cut + (cut === 1 ? " clip." : " clips.")
-      : CODEC_NAME[ex.codec] + " has no transparency: the removed background is filled with colour on " + cut + (cut === 1 ? " clip." : " clips.");
-    const res = [...new Set(formats.map((f) => outSize(f).join("x")))].join(", ");
+    const res = mode === "plain" ? (srcWH ? srcWH.join("x") : "Ukuran sumber")
+      : mode === "subs" && subFmt === "srt" ? "Tanpa ukuran frame"
+      : outSize(formats[0]).map((n) => Math.round(n * (ex.resolution === "720" ? 2 / 3 : 1) / 2) * 2).join("x");
+    const n = clips.length * outs().length;
     els.res.textContent = res;
-    els.sfmt.textContent = ex.container.toUpperCase() + " / " + CODEC_NAME[ex.codec] + (els.ten.checked ? " 10-bit" : "") + " / " + (ex.fps === "source" ? "source fps" : ex.fps + " fps");
-    els.sdur.textContent = timecode(total, tcFps());
-    els.scont.textContent = clips.length + (clips.length === 1 ? " clip" : " clips") + " x " + formats.join(", ") + (lang ? ", captions " + lang : "");
+    els.sfmt.textContent = mode === "subs" ? subFmt.toUpperCase() + " takarir" + (subFmt === "ass" ? " / " + formats[0] : "")
+      : ex.container.toUpperCase() + " / " + CODEC_NAME[ex.codec] + (els.ten.checked ? " 10-bit" : "") + " / " + (ex.fps === "source" ? "fps sumber" : ex.fps + " fps");
+    els.sdur.textContent = timecode(seconds * (mode === "subs" ? 1 : outs().length), tcFps());
+    els.scont.textContent = n + " file dari " + clips.length + " klip"
+      + (mode === "plain" ? ", gambar asli tanpa edit" : mode === "subs" ? "" : " x " + formats[0])
+      + (lang && mode !== "plain" ? ", caption " + lang : "");
     const enc = encoderFor(gpu, ex.codec);
     els.senc.textContent = enc.name + (enc.gpu ? " (GPU)" : " (CPU)");
     els.sub.textContent = res;
-    drawTc();
   };
   const body = () => ({ ...ex, ten_bit: TEN_BIT.includes(ex.codec) && ex.ten_bit });
   const estimate = () => later.call("e", async () => {
     if (estCtl) estCtl.abort();
+    if (mode === "subs") return;
     const ctl = new AbortController();
     estCtl = ctl;
     const stop = () => ctl.abort();
     dc.signal.addEventListener("abort", stop, { once: true });
     els.ssize.textContent = "...";
     try {
-      const data = await api("/api/projects/" + pid + "/estimate", { method: "POST", json: { clips: clipIds, formats, export: { ...body(), dest: "", name: "" } }, signal: ctl.signal });
+      const data = await api("/api/projects/" + pid + "/estimate", { method: "POST", json: { clips: clipIds, formats: mode === "plain" ? ["source"] : outs(), export: { ...body(), dest: "", name: "" } }, signal: ctl.signal });
       if (estCtl === ctl) els.ssize.textContent = "~" + sizeText(data.total.bytes);
     } catch (error) {
       if (error.name !== "AbortError" && estCtl === ctl) els.ssize.textContent = "-";
@@ -111,14 +175,27 @@ function exportDialog(ctx, { pid, project, clipIds, formats, lang }) {
     }
   });
   const set = (patch) => { ex = { ...ex, ...patch }; fill(); estimate(); };
+  const presetBox = el("div", { class: "export-presets", role: "group", "aria-label": "Pilihan kualitas" });
+  for (const preset of EXPORT_PRESETS) {
+    const button = el("button", { type: "button", class: "export-preset", "aria-pressed": String(Object.entries(preset.params).every(([k, v]) => ex[k] === v)) }, el("b", { text: preset.name }), el("span", { class: "hint", text: preset.description }));
+    dc.on(button, "click", () => { mode = preset.mode; drawMode(); set(preset.params); presetBox.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === button))); });
+    presetBox.append(button);
+  }
+  els.fmtrow.before(presetBox);
+  const syncPresets = () => presetBox.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-pressed", String(mode === EXPORT_PRESETS[i].mode && Object.entries(EXPORT_PRESETS[i].params).every(([k, v]) => ex[k] === v))));
+  dc.on(els.vopts, "input", syncPresets);
+  dc.on(els.vopts, "change", syncPresets);
+  dc.on(els.mode, "click", syncPresets);
+  syncPresets();
   dc.on(els.container, "change", () => { const c = els.container.value; set({ container: c, codec: CODECS[c].includes(ex.codec) ? ex.codec : CODECS[c][0] }); });
   dc.on(els.codec, "change", () => set({ codec: els.codec.value }));
   dc.on(els.fps, "change", () => set({ fps: els.fps.value === "source" ? "source" : Number(els.fps.value) }));
+  dc.on(els.resolution, "change", () => set({ resolution: els.resolution.value }));
   dc.on(els.bitrate, "input", () => set({ bitrate: Number(els.bitrate.value) }));
   dc.on(els.ten, "change", () => set({ ten_bit: els.ten.checked }));
   dc.on(els.name, "input", () => {
     const bad = /[\/\\:]/.test(els.name.value);
-    say(els.msg, bad ? false : null, bad ? "File name cannot contain / \\ or :" : "");
+    say(els.msg, bad ? false : null, bad ? "Nama file tidak boleh memuat / \\ atau :" : "");
     if (!bad) { ex = { ...ex, name: els.name.value.trim() }; fill(); }
   });
   dc.on(els.browse, "click", async () => {
@@ -127,7 +204,7 @@ function exportDialog(ctx, { pid, project, clipIds, formats, lang }) {
     catch (error) {
       if (!dc.alive) return;
       if (error.status !== 404) { say(els.msg, false, error.message); return; }
-      path = (prompt("Save renders to folder (full path)", ex.dest || CONFIG.output_dir || "") || "").trim();
+      path = (await ask({ title: "Folder hasil (jalur lengkap)", input: true, value: ex.dest || CONFIG.output_dir || "", ok: "Pakai folder" }) || "").trim();
     }
     if (path && dc.alive) set({ dest: path });
   });
@@ -138,19 +215,39 @@ function exportDialog(ctx, { pid, project, clipIds, formats, lang }) {
   let resolveFn;
   const result = new Promise((resolve) => { resolveFn = resolve; });
   dc.on(dlg, "close", () => {
-    killMedia(dlg);
     dc.dispose();
     dlg.remove();
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
     resolveFn(done);
   });
   dc.on(els.close, "click", close);
   dc.on(els.cancel, "click", close);
-  dc.on(dlg, "click", (event) => { if (event.target === dlg) close(); });
+  dismissDialog(dc, dlg, close);
+  // Subtitles: one file per clip in the selected format, then show the last one in Explorer.
+  const exportSubs = async () => {
+    els.go.disabled = true;
+    say(els.msg, null, "Menulis takarir...");
+    let count = 0, path = "";
+    try {
+      for (const cid of clipIds) for (const format of outs()) {
+        ({ path } = await api("/api/projects/" + pid + "/clips/" + cid + "/subtitles", { method: "POST", json: { fmt: subFmt, lang: lang || "", format }, signal: dc.signal }));
+        count++;
+      }
+      if (!dc.alive) return;
+      say(els.msg, true, "Saved " + count + (count === 1 ? " file" : " files") + " to the project renders folder.");
+      api("/api/reveal", { method: "POST", json: { pid, path } }).catch((error) => toast(error.message));
+    } catch (error) {
+      if (dc.alive) say(els.msg, false, (count ? "Saved " + count + ", then failed: " : "") + error.message);
+    } finally {
+      if (dc.alive) els.go.disabled = false;
+    }
+  };
   dc.on(els.form, "submit", async (event) => {
     event.preventDefault();
-    if (/[\/\\:]/.test(ex.name)) { say(els.msg, false, "File name cannot contain / \\ or :"); return; }
+    if (mode === "subs") { exportSubs(); return; }
+    if (/[\/\\:]/.test(ex.name)) { say(els.msg, false, "Nama file tidak boleh memuat / \\ atau :"); return; }
     els.go.disabled = true;
-    say(els.msg, null, "Starting render...");
+    say(els.msg, null, "Menyiapkan Export...");
     try {
       const value = body();
       if (els.def.checked) {
@@ -158,6 +255,7 @@ function exportDialog(ctx, { pid, project, clipIds, formats, lang }) {
         project.export = value;
       }
       const json = { clip_ids: clipIds, formats, export: value };
+      if (mode === "plain") json.plain = true;
       if (lang) json.lang = lang;
       await Jobs.run("/api/projects/" + pid + "/render", json);
       done = true;
@@ -169,6 +267,7 @@ function exportDialog(ctx, { pid, project, clipIds, formats, lang }) {
   ctx.defer(close);
   document.body.append(dlg);
   dlg.showModal();
+  drawMode();
   fill();
   estimate();
   api("/api/gpu", { signal: dc.signal }).then((g) => { gpu = g; if (dc.alive) fill(); }).catch(() => {});
@@ -210,23 +309,39 @@ function analyzeBody(root) {
 }
 
 // Branding editor: watermark / intro / outro rows plus a live watermark placement preview (same box math as render).
-// opts: { data() -> branding object, save(change) -> Promise<branding>, readonly() -> bool, imageUrl() -> url of the watermark file }
+// opts: { data() -> branding object, save(change) -> Promise<branding>, readonly() -> bool, imageUrl() -> url of the watermark file,
+//   sections: subset of ["watermark","intro","outro","hook"] (default all), stage: false hides the built-in 9:16 previews }
 function brandingEditor(box, ctx, opts) {
+  const keys = opts.sections || ["watermark", "intro", "outro", "hook", "sfx", "seam_handle", "bottom_banner"];
+  const showStage = opts.stage !== false;
+  const compact = Boolean(opts.compact);
+  if (compact) box.classList.add("brand-compact");
   const SECTIONS = [
-    ["watermark", "Watermark", "Overlay a logo on each clip.", "image", "C:\\path\\logo.png"],
-    ["intro", "Intro", "Plays before every clip.", "video", "C:\\path\\intro.mp4"],
-    ["outro", "Outro", "Plays after every clip.", "video", "C:\\path\\outro.mp4"],
-    ["hook", "Hook text", "Burns the clip's hook line over the opening seconds.", "", ""],
-  ];
+    ["watermark", "Logo", "Logo di setiap klip.", "image", "C:\\path\\logo.png"],
+    ["intro", "Video pembuka", "Diputar sebelum klip.", "video", "C:\\path\\intro.mp4"],
+    ["outro", "Penutup", "Diputar setelah klip.", "outro", "C:\\path\\outro.mp4"],
+    ["hook", "Teks pembuka", "Kalimat pemancing di awal klip.", "", ""],
+  ].filter(([key]) => keys.includes(key));
   const WM = [["x", "Horizontal", 0, 1, 0.005], ["y", "Vertical", 0, 1, 0.005], ["scale", "Size", 0.03, 1, 0.005], ["opacity", "Opacity", 0, 1, 0.01]];
   const WM_DEFAULT = { enabled: false, path: "", x: 0.95, y: 0.05, scale: 0.18, opacity: 0.85 };
   const HOOK_RANGE = [["duration", "Seconds", 0.5, 10, 0.1, (v) => v.toFixed(1) + "s"], ["size", "Size", 20, 200, 1, (v) => String(Math.round(v))],
-    ["y", "Vertical", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"], ["box_opacity", "Box opacity", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"]];
-  const SHAPES = [["box", "Box"], ["outline", "Outline"], ["none", "Plain"]];
-  const HOOK_SAMPLE = "Your hook goes here";
+    ["y", "Vertical", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"], ["box_opacity", "Box opacity", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"],
+    ["line_spacing", "Line gap", 0, 100, 1, (v) => v + "px"], ["letter_spacing", "Letter spacing", 0, 30, 0.5, (v) => v + "px"],
+    ["padding", "Box padding", 0, 0.5, 0.01, (v) => Math.round(v * 100) + "%"],
+    ["radius", "Corner roundness", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"], ["tilt", "Tilt", -15, 15, .5, (v) => v + " deg"]];
+  const SHAPES = [["box", "Line boxes"], ["block", "Single box"], ["outline", "Outline"], ["none", "Plain"], ["sticker", "Sticker"], ["banner", "Banner"], ["bubble", "Bubble"], ["marker", "Marker"], ["pill", "Pill"]];
+  const HOOK_SAMPLE = "Your hook\ngoes here";
   let data = {};
   let shownPath = null;
   const nodes = {};
+  const folds = [];
+  const sectionRow = (key, head, body) => {
+    const dot = el("span", { class: "brand-dot", hidden: true, "aria-label": "Aktif" });
+    const row = el("details", { class: "brand-row" }, el("summary", {}, head, dot), body);
+    if (compact) ctx.on(row, "toggle", () => { if (row.open) for (const f of folds) if (f.row !== row) f.row.open = false; });
+    folds.push({ key, row, dot, enabled: null });
+    box.append(row);
+  };
   const wm = () => ({ ...WM_DEFAULT, ...(data.watermark || {}) });
   const msg = el("p", { class: "msg", "aria-live": "polite" });
   const img = el("img", { class: "wm", alt: "", draggable: false, hidden: true });
@@ -250,11 +365,12 @@ function brandingEditor(box, ctx, opts) {
   // Saves run one at a time: the project view builds each override from the previous response.
   const pending = {};
   let chain = Promise.resolve();
+  let saveError = null;
   const send = (change, note) => {
-    say(msg, null, "Saving...");
+    say(msg, null, "Menyimpan...");
     chain = chain.then(() => opts.save(change))
-      .then((next) => { if (!ctx.alive) return; data = next; say(msg, true, note || "Saved."); fill(); })
-      .catch((error) => { if (!ctx.alive) return; say(msg, false, error.message); fill(true); });
+      .then((next) => { saveError = null; if (!ctx.alive) return; data = next; say(msg, true, note || "Tersimpan."); fill(); })
+      .catch((error) => { saveError = error; if (!ctx.alive) return; say(msg, false, error.message); fill(true); });
     return chain;
   };
   const saver = debouncer(400);
@@ -264,7 +380,7 @@ function brandingEditor(box, ctx, opts) {
     const section = { ...(data[key] || {}), ...patch };
     data = { ...data, [key]: section };
     pending[key] = { ...(pending[key] || {}), ...patch };
-    if (key !== "hook" && section.enabled && !section.path) { say(msg, null, "Choose a file to turn this on."); fill(); return; }
+    if (["watermark", "intro", "outro", "bottom_banner"].includes(key) && section.enabled && !section.path && !(key === "outro" && section.generate?.enabled)) { say(msg, null, "Pilih file dahulu, atau buat kartu outro otomatis."); fill(); return; }
     const out = pending[key];
     delete pending[key];
     send({ [key]: out }, note);
@@ -288,22 +404,47 @@ function brandingEditor(box, ctx, opts) {
       row.on.disabled = off;
       if (key === "hook") continue;
       if (document.activeElement !== row.path) row.path.value = section.path || "";
-      row.name.textContent = section.path ? section.path.split(/[\\/]/).pop() : "No file chosen";
+      row.name.textContent = section.path ? section.path.split(/[\\/]/).pop() : "Belum ada file";
       row.path.disabled = row.browse.disabled = off;
     }
-    const hk = hook();
-    for (const [field, , , , , show] of HOOK_RANGE) {
-      nodes.hk[field].input.value = hk[field];
-      nodes.hk[field].input.disabled = off;
-      nodes.hk[field].out.textContent = show(Number(hk[field]));
+    if (nodes.hk) {
+      const hk = hook();
+      for (const [field, , , , , show] of HOOK_RANGE) {
+        nodes.hk[field].input.value = hk[field];
+        nodes.hk[field].input.disabled = off;
+        nodes.hk[field].out.textContent = show(Number(hk[field]));
+      }
+      if (![...nodes.hk.font.options].some((o) => o.value === hk.font)) nodes.hk.font.append(el("option", { value: hk.font, text: hk.font }));
+      nodes.hk.font.value = hk.font;
+      nodes.hk.color.value = String(hk.color).toLowerCase();
+      nodes.hk.box.value = String(hk.box).toLowerCase();
+      nodes.hk.animation.value = hk.animation || "none";
+      nodes.hk.animation.disabled = off;
+      nodes.hk.micro.checked = Boolean(hk.micro_zoom);
+      nodes.hk.micro.disabled = off || hk.animation !== "slam";
+      for (const node of [nodes.hk.font, nodes.hk.color, nodes.hk.box]) node.disabled = off;
+      nodes.hk.shape.querySelectorAll("button").forEach((b) => { b.setAttribute("aria-pressed", String(b.dataset.shape === hk.shape)); b.disabled = off; });
+      nodes.hk.align.querySelectorAll("button").forEach((b) => { b.setAttribute("aria-pressed", String(b.dataset.align === hk.align)); b.disabled = off; });
+      nodes.hk.presets.refresh(hk, off);
+      drawHook();
     }
-    if (![...nodes.hk.font.options].some((o) => o.value === hk.font)) nodes.hk.font.append(el("option", { value: hk.font, text: hk.font }));
-    nodes.hk.font.value = hk.font;
-    nodes.hk.color.value = String(hk.color).toLowerCase();
-    nodes.hk.box.value = String(hk.box).toLowerCase();
-    for (const node of [nodes.hk.font, nodes.hk.color, nodes.hk.box]) node.disabled = off;
-    nodes.hk.shape.querySelectorAll("button").forEach((b) => { b.setAttribute("aria-pressed", String(b.dataset.shape === hk.shape)); b.disabled = off; });
-    drawHook();
+    for (const item of nodes.extra || []) item.fill(off);
+    let pickedInitial = folds.some((f) => f.enabled !== null);
+    for (const fold of folds) {
+      const enabled = fold.key === "sfx" ? ["hook", "transition", "click"].some((key) => data.sfx?.[key]?.enabled) : Boolean(data[fold.key]?.enabled);
+      fold.dot.hidden = !enabled;
+      fold.row.classList.toggle("is-on", enabled);
+      if (enabled !== fold.enabled) {
+        if (compact) {
+          if (enabled && (!pickedInitial || fold.enabled !== null)) { fold.row.open = true; pickedInitial = true; }
+          else if (!enabled && fold.enabled !== null) { fold.row.open = false; }
+        } else {
+          fold.row.open = enabled;
+        }
+        fold.enabled = enabled;
+      }
+    }
+    if (!nodes.wm) return;
     const mark = wm();
     for (const [key] of WM) {
       nodes.wm[key].input.value = mark[key];
@@ -311,9 +452,10 @@ function brandingEditor(box, ctx, opts) {
       nodes.wm[key].out.textContent = Math.round(mark[key] * 100) + "%";
     }
     img.classList.toggle("locked", off);
-    nodes.wmHint.textContent = off ? "Using global settings. Set Source to \"Custom for this project\" to move or resize the logo here."
-      : "Drag the logo to move it, drag a corner or edge dot to resize. The render uses the same box.";
-    const want = mark.enabled && mark.path ? mark.path : "";
+    nodes.wmHint.textContent = off ? "Memakai Brand Kit utama. Pilih Khusus project ini untuk mengubah logo."
+      : showStage ? "Geser logo untuk memindahkan. Tarik titik di tepi untuk mengubah ukuran."
+      : "Geser logo pada pratinjau. Tarik titik di tepi untuk mengubah ukuran.";
+    const want = showStage && mark.enabled && mark.path ? mark.path : "";
     stage.hidden = !want;
     if (want !== shownPath) {
       shownPath = want;
@@ -323,26 +465,40 @@ function brandingEditor(box, ctx, opts) {
   };
 
   for (const [key, title, hint, kind, placeholder] of SECTIONS) {
-    const on = el("input", { type: "checkbox", class: "sw", "aria-label": "Use " + title.toLowerCase() });
+    const on = el("input", { type: "checkbox", class: "sw", "aria-label": "Gunakan " + title.toLowerCase() });
     const head = el("label", { class: "brand-head" }, on, el("span", {}, el("b", { text: title }), el("span", { class: "hint", text: hint })));
     ctx.on(on, "change", () => commit(key, { enabled: on.checked }));
     if (key === "hook") {
       const body = el("div", { class: "stack brand-body", hidden: true });
       nodes.hook = { on, body };
       nodes.hk = {};
+      const presets = presetPicker("hook", (patch) => { commit("hook", patch); fill(); }, ctx);
+      nodes.hk.presets = presets;
       const fonts = CONFIG.fonts && CONFIG.fonts.length ? CONFIG.fonts : [HOOK_DEFAULT.font];
       const font = el("select", { class: "input", "aria-label": "Hook font" }, ...fonts.map((f) => el("option", { value: f, text: f })));
       const color = el("input", { class: "input", type: "color", "aria-label": "Hook text colour" });
       const boxc = el("input", { class: "input", type: "color", "aria-label": "Hook box colour" });
+      const animation = el("select", { class: "input", "aria-label": "Animasi hook" }, el("option", { value: "none", text: "Diam" }), el("option", { value: "slam", text: "Hentak" }));
+      const micro = el("input", { type: "checkbox" });
+      nodes.hk.micro = micro;
+      ctx.on(micro, "change", () => commit("hook", { micro_zoom: micro.checked }));
+      nodes.hk.animation = animation;
+      ctx.on(animation, "change", () => commit("hook", { animation: animation.value }));
       const shape = el("div", { class: "seg", role: "group", "aria-label": "Hook shape" },
         ...SHAPES.map(([value, label]) => el("button", { type: "button", text: label, "data-shape": value })));
-      Object.assign(nodes.hk, { font, color, box: boxc, shape });
+      const align = el("div", { class: "seg", role: "group", "aria-label": "Hook alignment" },
+        ...["left", "center", "right"].map((value) => el("button", { type: "button", text: value[0].toUpperCase() + value.slice(1), "data-align": value })));
+      Object.assign(nodes.hk, { font, color, box: boxc, shape, align });
       ctx.on(font, "change", () => commit("hook", { font: font.value }));
       ctx.on(color, "input", () => { queue("hook", { color: color.value.toUpperCase() }); drawHook(); });
       ctx.on(boxc, "input", () => { queue("hook", { box: boxc.value.toUpperCase() }); drawHook(); });
       ctx.on(shape, "click", (event) => {
         const button = event.target.closest("[data-shape]");
-        if (button) commit("hook", { shape: button.dataset.shape });
+        if (button) { commit("hook", { shape: button.dataset.shape }); drawHook(); }
+      });
+      ctx.on(align, "click", (event) => {
+        const button = event.target.closest("[data-align]");
+        if (button) { commit("hook", { align: button.dataset.align }); drawHook(); }
       });
       const grid = el("div", { class: "row" });
       for (const [field, label, min, max, step, show] of HOOK_RANGE) {
@@ -357,21 +513,28 @@ function brandingEditor(box, ctx, opts) {
         grid.append(el("div", { class: "field" }, el("label", {}, label, " ", out), input));
       }
       body.append(
+        presets.root,
+        el("label", { class: "field" }, "Animasi", animation),
+        el("label", { class: "check" }, micro, " Zoom kecil saat Hentak"),
+        el("span", { class: "hint", text: "Zoom kecil hanya bekerja saat animasi Hentak dipilih." }),
         el("div", { class: "colors" },
           el("div", { class: "field" }, el("label", { text: "Font" }), fontPicker(ctx, font, () => hook().font)),
-          el("div", { class: "field" }, el("label", { text: "Text" }), color),
-          el("div", { class: "field" }, el("label", { text: "Box" }), boxc)),
-        el("div", { class: "field" }, el("span", { class: "label", text: "Shape" }), shape),
+          el("div", { class: "field" }, el("label", { text: "Teks" }), color),
+          el("div", { class: "field" }, el("label", { text: "Kotak" }), boxc)),
+        el("div", { class: "field" }, el("span", { class: "label", text: "Bentuk" }), shape),
+        el("div", { class: "field" }, el("span", { class: "label", text: "Perataan" }), align),
         grid,
-        el("div", { class: "wm-stage" }, hookFrame),
-        el("span", { class: "hint", text: "Each clip's hook line is set in the editor or on its card." }));
-      box.append(el("div", { class: "brand-row" }, head, body));
+        ...(showStage ? [el("div", { class: "wm-stage" }, hookFrame)] : []),
+        el("span", { class: "hint", text: "Kalimat pembuka tiap klip bisa diubah di editor atau kartu klip." }));
+      sectionRow(key, head, body);
       continue;
     }
     const path = el("input", { class: "input mono", spellcheck: false, placeholder, "aria-label": title + " file path" });
     const name = el("span", { class: "hint brand-file" });
-    const browse = el("button", { class: "btn", type: "button", text: "Browse" });
-    const body = el("div", { class: "stack brand-body", hidden: true }, el("div", { class: "url-row" }, path, browse), name);
+    const browse = el("button", { class: "btn", type: "button", text: "Pilih file" });
+    const fields = el("div", { class: compact ? "stack brand-fields" : "stack brand-body", hidden: true }, el("div", { class: "url-row" }, path, browse), name);
+    const toggle = compact ? el("label", { class: "brand-head brand-toggle" }, on, el("span", {}, el("b", { text: "Aktifkan " + title }), el("span", { class: "hint", text: hint }))) : null;
+    const body = fields;
     nodes[key] = { on, path, name, body, browse };
     ctx.on(path, "change", () => commit(key, { path: path.value.trim() }));
     ctx.on(browse, "click", async () => {
@@ -382,10 +545,43 @@ function brandingEditor(box, ctx, opts) {
         if (ctx.alive) say(msg, false, error.status === 404 ? "No file dialog here. Type the full file path." : error.message);
       }
     });
-    box.append(el("div", { class: "brand-row" }, head, body));
+    sectionRow(key, compact ? el("b", { text: title }) : head, compact ? el("div", { class: "stack brand-body" }, toggle, fields) : fields);
+    if (key === "outro") {
+      nodes.extra = nodes.extra || [];
+      const generated = el("input", { type: "checkbox" });
+      const channel = el("input", { class: "input", maxLength: 120, "aria-label": "Nama channel" });
+      const ctaText = el("input", { class: "input", maxLength: 200, "aria-label": "Ajakan di kartu outro" });
+      const generateFields = el("div", { class: "stack" }, el("label", { class: "field" }, "Nama channel", channel), el("label", { class: "field" }, "Ajakan", ctaText));
+      const generate = (patch) => commit("outro", { generate: { enabled: false, channel: "", cta_text: "Ikuti channel", ...(data.outro?.generate || {}), ...patch } });
+      ctx.on(generated, "change", () => generate({ enabled: generated.checked }));
+      ctx.on(channel, "change", () => generate({ channel: channel.value.trim() }));
+      ctx.on(ctaText, "change", () => generate({ cta_text: ctaText.value.trim() }));
+      body.prepend(el("label", { class: "check" }, generated, " Buat kartu outro otomatis"), generateFields);
+      nodes.extra.push({ fill(off) { const o = data.outro || {}; generated.checked = !!o.generate?.enabled; generated.disabled = off || !!o.path; generateFields.hidden = !generated.checked || !!o.path; channel.disabled = ctaText.disabled = off || !!o.path; if (document.activeElement !== channel) channel.value = o.generate?.channel || ""; if (document.activeElement !== ctaText) ctaText.value = o.generate?.cta_text ?? "Ikuti channel"; } });
+      const transition = el("select", { class: "input", "aria-label": "Perpindahan outro" }, el("option", { value: "cut", text: "Langsung" }), el("option", { value: "dissolve", text: "Larut" }));
+      const seconds = el("input", { class: "input", type: "number", min: .05, max: 5, step: .05, "aria-label": "Transition seconds" });
+      const hex = el("input", { type: "checkbox", class: "sw" });
+      const cta = el("input", { type: "checkbox", class: "sw" });
+      const x = el("input", { class: "input", type: "number", min: 0, max: 1, step: .01, "aria-label": "CTA horizontal position" });
+      const y = el("input", { class: "input", type: "number", min: 0, max: 1, step: .01, "aria-label": "CTA vertical position" });
+      const at = el("input", { class: "input", type: "number", min: 0, step: .01, placeholder: "End minus 1.5 s", "aria-label": "Click time in output seconds" });
+      const position = (patch) => commit("outro", { cta: { enabled: false, x: .5, y: .7, ...(data.outro?.cta || {}), ...patch } });
+      ctx.on(transition, "change", () => commit("outro", { transition: transition.value }));
+      ctx.on(seconds, "change", () => commit("outro", { transition_duration: Number(seconds.value) }));
+      ctx.on(hex, "change", () => commit("outro", { hex: hex.checked }));
+      ctx.on(cta, "change", () => position({ enabled: cta.checked }));
+      ctx.on(x, "change", () => position({ x: Number(x.value) })); ctx.on(y, "change", () => position({ y: Number(y.value) }));
+      ctx.on(at, "change", () => commit("outro", { click_at: at.value === "" ? null : Number(at.value) }));
+      body.append(el("div", { class: "row" }, el("label", { class: "field" }, "Perpindahan", transition), el("label", { class: "field" }, "Durasi (detik)", seconds)),
+        el("label", { class: "brand-head" }, hex, "Pola segi enam"), el("label", { class: "brand-head" }, cta, "Kursor ajakan"),
+        el("div", { class: "row" }, el("label", { class: "field" }, "CTA X (0-1)", x), el("label", { class: "field" }, "CTA Y (0-1)", y)),
+        el("label", { class: "field" }, "Waktu klik (detik pada hasil)", at),
+        el("span", { class: "hint", text: "Kursor menuju titik ini. Waktu kosong berarti 1,5 detik sebelum akhir. Gambar diam tampil 3 detik." }));
+      nodes.extra.push({ fill(off) { const o = data.outro || {}; transition.value = o.transition || "cut"; seconds.value = o.transition_duration ?? .75; hex.checked = !!o.hex; cta.checked = !!o.cta?.enabled; x.value = o.cta?.x ?? .5; y.value = o.cta?.y ?? .7; if (document.activeElement !== at) at.value = o.click_at ?? ""; for (const n of [transition, seconds, hex, cta, x, y, at]) n.disabled = off; } });
+    }
     if (key !== "watermark") continue;
     nodes.wm = {};
-    const grid = el("div", { class: "row" });
+    const grid = el("div", { class: "row brand-wm-grid" });
     for (const [field, label, min, max, step] of WM) {
       const input = el("input", { class: "input", type: "range", min, max, step, "aria-label": "Watermark " + label.toLowerCase() });
       const out = el("span", { class: "opt" });
@@ -398,7 +594,7 @@ function brandingEditor(box, ctx, opts) {
       grid.append(el("div", { class: "field" }, el("label", {}, label, " ", out), input));
     }
     nodes.wmHint = el("span", { class: "hint" });
-    body.append(grid, stage, nodes.wmHint);
+    body.append(grid, ...(showStage ? [stage] : []), nodes.wmHint);
     wmDrag(ctx, img, () => ({ k: frame.clientWidth / 1080, W: 1080, H: 1920, wm: wm() }),
       ({ x, y }) => {
         if (opts.readonly()) return;
@@ -421,24 +617,194 @@ function brandingEditor(box, ctx, opts) {
         commit("watermark", { x: r3(x), y: r3(y), scale: r3(scale) }, "Watermark resized.");
       });
   }
+  if (keys.includes("sfx")) {
+    nodes.extra = nodes.extra || [];
+    const body = el("div", { class: "stack brand-body" });
+    for (const [name, label] of [["hook", "Suara pembuka"], ["transition", "Suara perpindahan"], ["click", "Suara klik"]]) {
+      const on = el("input", { type: "checkbox", class: "sw", "aria-label": label });
+      const path = el("input", { class: "input mono", spellcheck: false, "aria-label": label + " file path" });
+      const browse = el("button", { class: "btn", type: "button", text: "Pilih file" });
+      const update = (patch) => { const item = { enabled: false, path: "", ...(data.sfx?.[name] || {}), ...patch }; if (item.enabled && !item.path) { on.checked = false; say(msg, false, "Pilih file suara dahulu."); return; } commit("sfx", { [name]: item }); };
+      ctx.on(on, "change", () => update({ enabled: on.checked })); ctx.on(path, "change", () => update({ path: path.value.trim() }));
+      ctx.on(browse, "click", async () => { try { const picked = await ctx.api("/api/dialog/open", { method: "POST", json: { kind: "sfx" } }); if (picked?.path) update({ path: picked.path }); } catch (error) { say(msg, false, error.status === 404 ? "No file dialog here. Type the full file path." : error.message); } });
+      body.append(el("div", { class: "brand-subcard stack" }, el("label", { class: "brand-head" }, on, label), el("div", { class: "url-row" }, path, browse)));
+      nodes.extra.push({ fill(off) { const item = data.sfx?.[name] || {}; on.checked = !!item.enabled; if (document.activeElement !== path) path.value = item.path || ""; on.disabled = path.disabled = browse.disabled = off; } });
+    }
+    const gains = el("div", { class: "row" });
+    for (const [field, label] of [["main_gain", "Volume suara utama"], ["sfx_gain", "Volume efek suara"]]) {
+      const input = el("input", { class: "input", type: "number", min: 0, max: 2, step: .05, "aria-label": label });
+      ctx.on(input, "change", () => commit("sfx", { [field]: Number(input.value) }));
+      gains.append(el("label", { class: "field" }, label, input));
+      nodes.extra.push({ fill(off) { input.value = data.sfx?.[field] ?? 1; input.disabled = off; } });
+    }
+    body.append(gains);
+    body.append(el("span", { class: "hint", text: "Suara pembuka mulai bersama klip utama, setelah video pembuka. Volume: 0 senyap, 1 asli, 2 dua kali." }));
+    sectionRow("sfx", el("b", { text: "Efek suara" }), body);
+  }
+  // Reuse the same save chain and readonly state for template-aware branding.
+  for (const key of ["seam_handle", "bottom_banner"].filter((k) => keys.includes(k))) {
+    nodes.extra ||= [];
+    const on = el("input", { type: "checkbox", class: "sw" });
+    const body = el("div", { class: compact ? "stack brand-fields" : "stack brand-body" });
+    const title = key === "seam_handle" ? (compact ? "Nama akun" : "Nama akun di batas gambar") : "Banner bawah";
+    const toggle = compact ? el("label", { class: "brand-head brand-toggle" }, on, el("b", { text: "Aktifkan " + title })) : null;
+    sectionRow(key, compact ? el("b", { text: title }) : el("label", { class: "brand-head" }, on, el("b", { text: title })), compact ? el("div", { class: "stack brand-body" }, toggle, body) : body);
+    ctx.on(on, "change", () => commit(key, { enabled: on.checked }));
+    nodes.extra.push({ fill(off) { on.checked = !!data[key]?.enabled; on.disabled = off; body.hidden = !on.checked; } });
+    const fields = key === "seam_handle" ? [["text", "Nama akun", "text"], ["y", "Posisi vertikal (kosong = ikut template)", "number", 0, 1, .005], ["size", "Ukuran teks", "number", 20, 200, 1], ["color", "Warna teks", "color"], ["outline", "Warna garis teks", "color"]] : [["path", "File PNG", "text"], ["y", "Posisi vertikal", "number", 0, 1, .005], ["width", "Lebar (maksimal 75%)", "number", .05, .75, .01]];
+    for (const [field, label, type, min, max, step] of fields) {
+      const input = el("input", { class: "input", type, "aria-label": label, ...(type === "number" ? { min, max, step, required: !(key === "seam_handle" && field === "y") } : {}), ...(field === "text" ? { maxLength: 120 } : {}) });
+      ctx.on(input, "change", () => { if (type === "number" && !input.checkValidity()) { input.reportValidity(); return; } commit(key, { [field]: type === "number" ? (input.value === "" && key === "seam_handle" && field === "y" ? null : Number(input.value)) : input.value.trim() }); });
+      body.append(el("label", { class: "field" }, label, input));
+      nodes.extra.push({ fill(off) { input.disabled = off; if (document.activeElement !== input) input.value = data[key]?.[field] ?? (type === "color" ? "#ffd166" : ""); } });
+      if (field === "path") {
+        const browse = el("button", { class: "btn", type: "button", text: "Pilih PNG" });
+        const preview = el("img", { class: "banner-preview", alt: "Pratinjau banner bawah", hidden: true });
+        let shown = "";
+        ctx.on(browse, "click", async () => { try { const path = await pickPath(ctx, "image"); if (path) commit(key, { path }); } catch (error) { if (ctx.alive) say(msg, false, error.status === 404 ? "Ketik lokasi lengkap file PNG di atas." : error.message); } });
+        ctx.on(preview, "error", () => { preview.hidden = true; });
+        ctx.on(preview, "load", () => { preview.hidden = false; });
+        body.append(browse, preview);
+        nodes.extra.push({ fill(off) { browse.disabled = off; const path = data.bottom_banner?.path || ""; if (path !== shown) { shown = path; preview.hidden = true; if (path) { const url = new URL(opts.imageUrl(), location.origin); const pid = url.searchParams.get("pid"); preview.src = "/media/branding/bottom-banner?" + (pid ? "pid=" + encodeURIComponent(pid) + "&" : "") + "v=" + Date.now(); } else preview.removeAttribute("src"); } } });
+      }
+    }
+  }
   scrubAll(ctx, box);
   // Labels here are not tied by `for`, so hide the old readouts by hand.
   for (const group of [nodes.hk, nodes.wm]) for (const n of Object.values(group || {})) if (n.out) n.out.hidden = true;
   box.append(msg);
-  return () => fill(true);
+  const refill = () => fill(true);
+  // Resolves once debounced slider edits reached opts.save (callers flush before render).
+  refill.flush = async () => { await saver.flush(); await chain; return !saveError && !Object.keys(pending).length; };
+  return refill;
+}
+
+function keyboardSettings(root, ctx) {
+  const { els } = root;
+  let capturing = "", keyPending = null, keyBusy = false, drawingKeys = false;
+  const drawKeys = (focus = "") => {
+    drawingKeys = true;
+    els.keyreset.disabled = keyBusy || !Object.keys(CONFIG.keybindings || {}).length;
+    els.keylist.replaceChildren(...Object.entries(CONFIG.shortcuts || {}).map(([id, info]) => {
+      const combo = shortcutText(id);
+      const row = el("div", { class: "keyboard-row", "data-keyrow": id },
+        el("span", { id: "key-label-" + id, text: info.label }),
+        el("button", { class: "btn key-capture" + (capturing === id ? " capturing" : ""), type: "button", text: capturing === id ? "Press keys..." : combo,
+          "data-key": id, "aria-label": "Change " + info.label + " shortcut, " + combo, "aria-pressed": String(capturing === id), "aria-describedby": "keyboard-help", disabled: keyBusy }),
+        el("button", { class: "btn ghost small", type: "button", text: "Reset", "data-keyreset": id,
+          "aria-label": "Reset " + info.label + " shortcut", disabled: keyBusy || !Object.hasOwn(CONFIG.keybindings || {}, id) }));
+      if (keyPending?.action === id) {
+        const names = keyPending.conflicts.map((other) => CONFIG.shortcuts[other].label).join(", ");
+        row.append(el("div", { class: "key-conflict" },
+          el("p", { role: "status", text: keyPending.combos.join(" / ") + " already used by " + names + ". Replace unassigns those shortcuts." }),
+          el("div", { class: "bar" },
+            el("button", { class: "btn small", type: "button", text: "Replace", "data-keyreplace": id }),
+            el("button", { class: "btn ghost small", type: "button", text: "Cancel", "data-keycancel": id }))));
+      }
+      return row;
+    }));
+    if (focus) els.keylist.querySelector('[data-key="' + focus + '"]')?.focus({ preventScroll: true });
+    drawingKeys = false;
+  };
+  const saveKeys = async (overrides, focus = "") => {
+    capturing = ""; keyPending = null; keyBusy = true;
+    drawKeys();
+    say(els.keymsg, null, "Saving shortcuts...");
+    try {
+      const data = await api("/api/settings/keyboard", { method: "PUT", json: overrides });
+      CONFIG = { ...CONFIG, keybindings: data.keybindings };
+      Header.draw();
+      if (ctx.alive) say(els.keymsg, true, "Shortcuts saved.");
+    } catch (error) { if (ctx.alive) say(els.keymsg, false, error.message + ". Try again."); }
+    finally { keyBusy = false; if (ctx.alive) { drawKeys(focus); if (!focus) els.keyreset.focus({ preventScroll: true }); } }
+  };
+  const proposeKey = (action, combo) => {
+    const overrides = { ...(CONFIG.keybindings || {}) };
+    if (combo === null) delete overrides[action]; else overrides[action] = combo;
+    const combos = bindingsFor(action, overrides), conflicts = keyConflicts(action, combos, overrides);
+    capturing = "";
+    if (conflicts.length) {
+      keyPending = { action, overrides, combos, conflicts };
+      drawKeys();
+      els.keylist.querySelector("[data-keyreplace]")?.focus({ preventScroll: true });
+      return;
+    }
+    saveKeys(overrides, action);
+  };
+  drawKeys();
+  ctx.on(els.keylist, "click", (event) => {
+    if (keyBusy) return;
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.dataset.key) {
+      capturing = button.dataset.key; keyPending = null;
+      say(els.keymsg, null, "Press a shortcut for " + CONFIG.shortcuts[capturing].label + ". Esc cancels.");
+      drawKeys(capturing);
+    } else if (button.dataset.keyreset) proposeKey(button.dataset.keyreset, null);
+    else if (button.dataset.keycancel) { const id = keyPending.action; keyPending = null; drawKeys(id); say(els.keymsg, null, "Shortcut unchanged."); }
+    else if (button.dataset.keyreplace && keyPending) {
+      const { action, overrides, conflicts } = keyPending;
+      conflicts.forEach((id) => { overrides[id] = ""; });
+      saveKeys(overrides, action);
+    }
+  });
+  ctx.on(els.keylist, "keydown", (event) => {
+    if (event.key === "Escape" && (capturing || keyPending)) {
+      event.preventDefault(); event.stopPropagation();
+      const id = capturing || keyPending.action;
+      capturing = ""; keyPending = null; drawKeys(id); say(els.keymsg, null, "Shortcut unchanged.");
+      return;
+    }
+    if (!capturing) return;
+    if (event.key === "Tab") { capturing = ""; event.target.classList.remove("capturing"); event.target.textContent = shortcutText(event.target.dataset.key); event.target.setAttribute("aria-pressed", "false"); say(els.keymsg, null, "Shortcut unchanged."); return; }
+    event.preventDefault(); event.stopPropagation();
+    if (event.repeat || ["Control", "Meta", "Alt", "Shift"].includes(event.key)) return;
+    const combo = eventCombo(event);
+    if (!combo) { say(els.keymsg, false, "Choose a letter, number, function key or editing key. Esc cancels."); return; }
+    proposeKey(capturing, combo);
+  });
+  ctx.on(els.keylist, "focusout", (event) => {
+    if (drawingKeys || !capturing || event.relatedTarget === event.target) return;
+    capturing = "";
+    event.target.classList.remove("capturing");
+    if (event.target.dataset.key) { event.target.textContent = shortcutText(event.target.dataset.key); event.target.setAttribute("aria-pressed", "false"); }
+  });
+  ctx.on(els.keyreset, "click", () => { if (!keyBusy) saveKeys({}, Object.keys(CONFIG.shortcuts || {})[0]); });
+}
+
+function canAnalyze(project, url, busy = false) {
+  return !busy && Boolean(project?.id || url.trim());
 }
 
 VIEWS.new = async (root, ctx) => {
   const { els } = root;
+  VIEWS.history({ ...root, els: { ...els, msg: els.historymsg } }, ctx);
+  let initialTemplate = "";
+  const templates = await ctx.api("/api/layout-templates").catch(() => ({ templates: [] }));
+  if (!ctx.alive) return;
+  const drawTemplates = () => templateTiles(els.homeTemplates, [{ id: "", name: "Otomatis", description: "Susunan video standar otomatis setelah klip dibuat.", preview: { zones: [{ role: "facecam", x: 0, y: 0, w: 1, h: 1 }] } }, ...templates.templates], initialTemplate, (id) => { initialTemplate = id; drawTemplates(); });
+  drawTemplates();
+  const postBox = el("div", { class: "stack" });
+  $("#direction", root.root).parentElement.after(postBox);
+  const posts = postFields(ctx, postBox);
   let project = null;
   let importJob = null;
+  let analyzeJob = null, analyzing = false, reading = false;
+  const urlInput = $("#url", root.root);
   await configReady;
   setAnalyzeDefaults({ root: root.root });
   langPicker(ctx, $("#titlelang", root.root), { mode: "name", empty: "Same as video" });
   els.keywarn.hidden = Boolean(CONFIG.llm_ready);
+  els.welcome.hidden = Boolean(CONFIG.llm_ready);
+  ctx.on(els.openkey, "click", () => { sessionStorage.setItem("clipx.focusKey", "1"); location.hash = "#/models"; });
+  const ready = () => { els.analyze.disabled = !canAnalyze(project, urlInput.value, analyzing || reading); };
+  ctx.on(urlInput, "input", ready);
+  ctx.on(els.pthumb, "error", () => { els.pthumb.hidden = true; });
 
   const busy = (flag, text = "") => {
     els.choose.disabled = els.fetch.disabled = flag;
+    reading = flag && !importJob;
+    ready();
     say(els.srcmsg, null, text);
   };
   const picked = (data) => {
@@ -448,7 +814,8 @@ VIEWS.new = async (root, ctx) => {
     els.pname.textContent = data.name;
     els.pmeta.textContent = clock(data.source.duration) + " · " + data.source.width + "x" + data.source.height;
     els.pthumb.src = "/media/" + data.id + "/thumb.jpg";
-    els.analyze.disabled = false;
+    els.pthumb.hidden = false;
+    importJob = null;
     busy(false);
   };
   const fail = (error) => { busy(false); say(els.srcmsg, false, error.message); };
@@ -527,32 +894,68 @@ VIEWS.new = async (root, ctx) => {
     els.picked.hidden = true;
     els.drop.hidden = false;
     els.pthumb.removeAttribute("src");
-    els.analyze.disabled = true;
+    ready();
   });
   ctx.on(els.urlform, "submit", async (event) => {
     event.preventDefault();
-    const url = $("#url", root.root).value.trim();
+    const url = urlInput.value.trim();
     const cookies = $("#cookies", root.root).value.trim();
     busy(true, "Starting download...");
     try {
-      importJob = await Jobs.run("/api/projects/url", cookies ? { url, cookies } : { url });
-      if (ctx.alive) say(els.srcmsg, null, "Downloading. Progress shows under Jobs in the top bar.");
+      const result = await ctx.api("/api/projects/url", { method: "POST", json: { url, cookies: cookies || null } });
+      if (!ctx.alive) return;
+      if (result.project_id) picked(await ctx.api("/api/projects/" + result.project_id));
+      else {
+        importJob = result.job;
+        Jobs.add(importJob);
+        reading = false;
+        ready();
+        say(els.srcmsg, null, "Downloading... Progress shows under Jobs in the top bar.");
+      }
     } catch (error) { if (ctx.alive) fail(error); }
   });
-  ctx.defer(Jobs.on((job) => {
+  ctx.defer(Jobs.on(async (job) => {
+    if (analyzeJob && job.id === analyzeJob.id) {
+      if (job.status === "error" || job.status === "cancelled") {
+        analyzing = false;
+        ready();
+        say(els.optmsg, false, job.error || "Analyze cancelled.");
+      } else if (job.project_id) location.hash = "#/p/" + job.project_id;
+      else say(els.optmsg, null, job.message || "Downloading...");
+    }
     if (!importJob || job.id !== importJob.id) return;
-    if (job.status === "done" && job.result) picked(job.result);
-    else if (job.status === "error" || job.status === "cancelled") fail(new Error(job.error || "Import cancelled."));
+    if (job.status === "done" && job.result?.project_id) {
+      try { const data = await ctx.api("/api/projects/" + job.result.project_id); if (ctx.alive) picked(data); }
+      catch (error) { if (ctx.alive) fail(error); }
+    } else if (job.status === "error" || job.status === "cancelled") {
+      importJob = null;
+      fail(new Error(job.error || "Import cancelled."));
+    }
     else say(els.srcmsg, null, job.message || "Downloading...");
   }));
   ctx.on(els.opts, "submit", async (event) => {
     event.preventDefault();
-    if (!project) return;
+    if (!canAnalyze(project, urlInput.value, analyzing || reading)) return;
     const body = analyzeBody(root.root);
-    if (!(body.max_seconds >= body.min_seconds)) { say(els.optmsg, false, "Max seconds must be at least min seconds."); return; }
-    els.analyze.disabled = true;
+    try { Object.assign(body, posts.read()); }
+    catch (error) { say(els.optmsg, false, error.message); return; }
+    if (!(body.max_seconds >= body.min_seconds)) { say(els.optmsg, false, "Durasi maksimal harus sama atau lebih besar dari durasi minimal."); return; }
+    analyzing = true;
+    ready();
     try {
       const srtPath = els.srtpath.value.trim();
+      const transcript = srtContent ? { content: srtContent } : srtPath ? { path: srtPath } : null;
+      if (!project) {
+        const url = urlInput.value.trim(), cookies = $("#cookies", root.root).value.trim();
+        analyzeJob = await Jobs.run("/api/projects/url/analyze", { ...body, url, cookies: cookies || null, transcript });
+        if (initialTemplate) pendingTemplates.set(analyzeJob.id, initialTemplate);
+        applyInitialTemplate(analyzeJob);
+        if (ctx.alive) {
+          if (analyzeJob.project_id) location.hash = "#/p/" + analyzeJob.project_id;
+          else say(els.optmsg, null, "Downloading... Analyze starts when the download finishes. Cancel under Jobs.");
+        }
+        return;
+      }
       if (srtContent || srtPath) {
         say(els.optmsg, null, "Importing transcript...");
         try {
@@ -562,22 +965,194 @@ VIEWS.new = async (root, ctx) => {
           throw error;
         }
       }
-      await Jobs.run("/api/projects/" + project.id + "/analyze", body);
+      const job = await Jobs.run("/api/projects/" + project.id + "/analyze", body);
+      if (initialTemplate) pendingTemplates.set(job.id, initialTemplate);
+      applyInitialTemplate(job);
       location.hash = "#/p/" + project.id;
     } catch (error) {
       if (!ctx.alive) return;
-      els.analyze.disabled = false;
+      analyzing = false;
+      ready();
       say(els.optmsg, false, error.message);
     }
   });
+  ready();
+};
+
+VIEWS.studio = async (root, ctx, { pid, cid }) => {
+  const { els } = root;
+  const emptyHeader = el("div", { class: "tb-title" }, el("a", { class: "btn ghost small", href: "#/new", text: "Beranda" }), el("b", { text: "Studio Klip" }));
+  const emptyActions = el("div", { class: "tb-acts" }, el("a", { class: "btn ghost small", href: "#/brand", text: "Brand Kit" }), el("a", { class: "btn ghost small", href: "#/models", text: "Pengaturan" }));
+  Header.use(ctx, { mid: emptyHeader, acts: emptyActions });
+  const collection = template("t-project");
+  root.clipState = new Map();
+  els.collection.append(collection.root);
+  const tools = el("details", { class: "studio-project-tools" }, el("summary", { text: "Project & Aksi" }));
+  const toolsBody = el("div", { class: "stack" }); tools.append(toolsBody);
+  collection.toolsBody = toolsBody;
+  const tabBar = el("div", { class: "seg studio-tools-tabs", role: "tablist", "aria-label": "Kategori project" });
+  toolsBody.append(tabBar);
+  const toolTabs = [], toolPanels = new Map();
+  let curToolTab = "project";
+  const showToolTab = (key) => {
+    curToolTab = key;
+    for (const [k, list] of toolPanels) for (const node of list) node.hidden = k !== key;
+    for (const btn of toolTabs) {
+      const on = btn.dataset.ptab === key;
+      btn.setAttribute("aria-selected", String(on));
+      btn.setAttribute("aria-pressed", String(on));
+      btn.tabIndex = on ? 0 : -1;
+    }
+  };
+  for (const [key, label] of [["project", "Project"], ["format", "Format & AI"], ["renders", "Hasil"], ["brand", "Brand Kit"]]) {
+    const btn = el("button", { type: "button", role: "tab", "data-ptab": key, text: label, "aria-selected": String(key === curToolTab), "aria-pressed": String(key === curToolTab), tabIndex: key === curToolTab ? 0 : -1 });
+    tabBar.append(btn); toolTabs.push(btn); toolPanels.set(key, []);
+  }
+  ctx.on(tabBar, "click", (event) => { const btn = event.target.closest("[data-ptab]"); if (btn) showToolTab(btn.dataset.ptab); });
+  ctx.on(tabBar, "keydown", (event) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key]; if (!step) return;
+    event.preventDefault(); const i = toolTabs.indexOf(document.activeElement);
+    const next = toolTabs[(i + step + toolTabs.length) % toolTabs.length];
+    next.focus(); showToolTab(next.dataset.ptab);
+  });
+  const section = (cat, title, ...nodes) => {
+    const node = el("section", { class: "project-section", "data-psec": cat, hidden: cat !== curToolTab }, el("h2", { text: title }), ...nodes);
+    toolsBody.append(node); toolPanels.get(cat).push(node); return node;
+  };
+  section("project", "Project", el("div", { class: "bar" }, collection.els.reanalyze, collection.els.reveal), collection.els.srt.closest("details"));
+  section("format", "Format & bahasa", collection.root.querySelector(".toolbar"));
+  $("#tb-acts").prepend(tools);
+  ctx.defer(() => tools.remove());
+  ctx.on(document, "pointerdown", (event) => { if (!tools.contains(event.target)) tools.open = false; });
+  ctx.on(tools, "keydown", (event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); tools.open = false; tools.firstElementChild.focus(); } });
+  const manual = collection.els.addform.closest("details");
+  manual.className = "studio-addclip";
+  const manualSum = manual.querySelector("summary");
+  if (manualSum) manualSum.textContent = "+ Tambah klip custom";
+  const fmtSec = (v) => {
+    const t = Math.max(0, Number(v) || 0), m = Math.floor(t / 60), s = (t % 60).toFixed(1).replace(/\.0$/, "");
+    return m + ":" + (Number(s) < 10 ? "0" : "") + s;
+  };
+  const playTime = () => {
+    const v = document.querySelector(".stage video:not([hidden])") || document.querySelector(".stage video");
+    return v && Number.isFinite(v.currentTime) ? fmtSec(v.currentTime) : null;
+  };
+  const useStart = el("button", { type: "button", class: "btn ghost small", text: "Set Mulai", title: "Ambil waktu mulai dari posisi video saat ini" });
+  const useEnd = el("button", { type: "button", class: "btn ghost small", text: "Set Selesai", title: "Ambil waktu selesai dari posisi video saat ini" });
+  ctx.on(useStart, "click", () => { const t = playTime(); const inp = $("#ac-start", collection.els.addform); if (t && inp) { inp.value = t; inp.focus(); } });
+  ctx.on(useEnd, "click", () => { const t = playTime(); const inp = $("#ac-end", collection.els.addform); if (t && inp) { inp.value = t; inp.focus(); } });
+  const addSubmit = collection.els.addform.querySelector('button[type="submit"]');
+  if (addSubmit) addSubmit.before(el("div", { class: "bar addclip-picks" }, useStart, useEnd));
+  const resultHeading = collection.els.renders.previousElementSibling;
+  section("renders", "Hasil Export", collection.els.rcount, collection.els.renders, collection.els.player); resultHeading.remove();
+  const brandPanel = collection.els.bscope.closest(".brand-panel"), brandHeading = brandPanel.previousElementSibling;
+  section("brand", "Brand Kit", el("p", { class: "hint", text: "Logo, pembuka, dan penutup untuk project ini." }), brandPanel); brandHeading.remove();
+  collection.showToolTab = showToolTab;
+  const bulk = el("div", { class: "bar studio-bulk" }, collection.els.selall, collection.els.render);
+  collection.els.cards.before(bulk, manual);
+  let editor = null, editorCtx = null, active = "", project = null, opening = false, mounted = false;
+  const library = (name) => {
+    for (const key of ["clips", "transcript", "assets"]) {
+      const panel = key === "clips" ? els.collection : els[key];
+      panel.hidden = key !== name;
+      const button = root.root.querySelector('[data-library="' + key + '"]');
+      button.setAttribute("aria-selected", String(key === name)); button.tabIndex = key === name ? 0 : -1;
+    }
+  };
+  ctx.on(root.root.querySelector(".studio-rail"), "click", (event) => { const button = event.target.closest("[data-library]"); if (button) library(button.dataset.library); });
+  ctx.on(root.root.querySelector(".studio-rail"), "keydown", (event) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault(); const buttons = [...root.root.querySelectorAll("[data-library]")];
+    const next = buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length]; next.focus(); next.click();
+  });
+  const summary = () => {
+    if (!project) return;
+    els.summary.textContent = project.clips.length + " klip · " + project.clips.filter((c) => c.selected).length + " terpilih · 1080×1920 MP4";
+    collection.els.cards.querySelectorAll("[data-cid]").forEach((card) => card.classList.toggle("active", card.dataset.cid === active));
+  };
+  root.beforeLeave = async () => {
+    try {
+      await collection.flush?.();
+      if (project?.clips.some((clip) => clip.id === active)) await editor?.flush?.();
+      return true;
+    } catch (error) { toast(error.message); return false; }
+  };
+  root.openClip = async (id, force = false) => {
+    id ||= active || project?.clips[0]?.id;
+    if (!id || (id === active && !force) || opening || !ctx.alive) return;
+    opening = true;
+    try {
+      if (!await root.beforeLeave()) return;
+      await collection.refresh?.();
+      await editorCtx?.dispose();
+      if (!ctx.alive) return;
+      if (editor) { killMedia(editor.root); editor.root.remove(); }
+      els.transcript.replaceChildren(); els.assets.replaceChildren();
+      editor = template("t-editor"); editorCtx = context();
+      emptyHeader.hidden = emptyActions.hidden = true;
+      editor.studio = root;
+      els.workspace.replaceChildren(editor.root);
+      active = id; summary();
+      await VIEWS.editor(editor, editorCtx, { pid, cid: id });
+      if (!ctx.alive) return;
+      history.replaceState(null, "", "#/p/" + pid + "/edit/" + id);
+      if (typeof current !== "undefined" && current?.view === root) current.hash = location.hash;
+    } catch (error) { if (ctx.alive) toast(error.message); }
+    finally { opening = false; }
+  };
+  root.library = library;
+  root.applySelectedLayout = async (id, detectFaces) => {
+    if (!await root.beforeLeave()) throw new Error("Edit belum tersimpan. Simpan ulang sebelum menerapkan layout.");
+    await collection.refresh();
+    const clipIds = project.clips.filter((c) => c.selected).map((c) => c.id);
+    if (!clipIds.length) throw new Error("Pilih minimal satu klip di daftar Klip.");
+    const data = await ctx.api("/api/projects/" + pid + "/template", { method: "POST", json: { id, clip_ids: clipIds, detect_faces: detectFaces } });
+    if (data.job) Jobs.add(data.job);
+    else window.dispatchEvent(new CustomEvent("clipx-template-applied", { detail: { pid } }));
+    return Boolean(data.job);
+  };
+  collection.projectChanged = (next) => {
+    project = next; summary();
+    if (!project.clips.length && active) {
+      active = ""; editorCtx?.dispose(); editorCtx = null;
+      emptyHeader.hidden = emptyActions.hidden = false;
+      if (editor) { killMedia(editor.root); editor.root.remove(); editor = null; }
+      els.transcript.replaceChildren(); els.assets.replaceChildren();
+      els.workspace.replaceChildren(el("div", { class: "empty", text: "Belum ada klip. Cari momen atau tambahkan klip dari Alat project." }));
+    }
+    if (mounted && (!active || !project.clips.some((c) => c.id === active))) root.openClip(cid && project.clips.some((c) => c.id === cid) ? cid : project.clips[0]?.id);
+    if (!active) Header.cmds = { save: () => collection.flush?.(), srt: () => collection.els.srt.click(), reveal: () => collection.els.reveal.click() };
+  };
+  collection.selectionChanged = summary;
+  collection.openClip = async (id) => { await root.openClip(id); };
+  root.projectCommands = { srt: () => collection.els.srt.click(), reveal: () => collection.els.reveal.click() };
+  collection.beforeExport = () => root.beforeLeave();
+  collection.beforeEdit = () => root.beforeLeave();
+  ctx.defer(async () => { await editorCtx?.dispose(); if (editor) { killMedia(editor.root); editor.root.remove(); } });
+  ctx.on(els.outputFolder, "click", () => collection.els.reveal.click());
+  ctx.on(window, "clipx-template-applied", (event) => { if (event.detail.pid === pid && active) root.openClip(active, true); });
+  await VIEWS.project(collection, ctx, { pid });
+  mounted = true;
+  showToolTab("project");
+  if (project) await root.openClip(cid && project.clips.some((c) => c.id === cid) ? cid : project.clips[0]?.id);
 };
 
 VIEWS.project = async (root, ctx, { pid }) => {
   const { els } = root;
+  const manualTitle = $("#ac-title", els.addform), manualTitleHint = el("p", { class: "title-issues", "aria-live": "polite", hidden: true });
+  manualTitle.after(manualTitleHint);
+  drawTitleIssues(manualTitleHint, manualTitle.value);
+  ctx.on(manualTitle, "input", () => drawTitleIssues(manualTitleHint, manualTitle.value));
   const save = debouncer(400);
   ctx.defer(() => save.flush());
+  root.flush = async () => { await save.flush(); if (failedSaves.size) throw new Error("Edit project belum tersimpan. Coba simpan ulang."); };
   let project = null;
-  Header.use(ctx, { cmds: { srt: () => els.srt.click(), reveal: () => els.reveal.click() } });
+  Header.use(ctx, { cmds: { save: async () => {
+    say(els.msg, null, "Saving...");
+    await save.flush();
+    if (ctx.alive && els.msg.className === "msg") say(els.msg, true, "Saved.");
+  }, srt: () => els.srt.click(), reveal: () => els.reveal.click() } });
   const drawTlang = langPicker(ctx, els.tlang, { placeholder: "Pick a language", project: () => project ? project.languages : [] });
   let formats = lastFormats.filter((f) => CONFIG.formats.includes(f));
   if (!formats.length) formats = [CONFIG.formats[0] || "9:16"];
@@ -595,13 +1170,28 @@ VIEWS.project = async (root, ctx, { pid }) => {
     lastFormats = formats;
   });
 
-  const patchClip = (cid, body) => api("/api/projects/" + pid + "/clips/" + cid, { method: "PATCH", json: body })
-    .catch((error) => { if (ctx.alive) say(els.msg, false, error.message); });
+  const hookRevisions = new Map();
+  const failedSaves = new Set();
+  const patchClip = (cid, body, revision = hookRevisions.get(cid)) => {
+    const saveKey = cid + ":" + Object.keys(body).join(",");
+    return api("/api/projects/" + pid + "/clips/" + cid, { method: "PATCH", json: body })
+    .then((next) => {
+      failedSaves.delete(saveKey);
+      if (!ctx.alive || !("hook" in body)) return;
+      const clip = project.clips.find((item) => item.id === cid);
+      if (!clip || clip.hook !== body.hook || hookRevisions.get(cid) !== revision) return;
+      clip.hook_score = next.hook_score;
+      const badge = els.cards.querySelector('[data-cid="' + cid + '"] .hook-score');
+      if (badge) drawHookScore(badge, clip);
+    })
+    .catch((error) => { failedSaves.add(saveKey); if (ctx.alive) say(els.msg, false, error.message); });
+  };
 
   const lockActions = () => {
     const job = Jobs.forProject(pid);
     for (const key of ["translate", "reanalyze", "srt"]) els[key].disabled = Boolean(job);
     els.render.disabled = Boolean(job) || !project || !project.clips.some((clip) => clip.selected);
+    els.batchTemplate.disabled = Boolean(job) || !project?.clips.length;
     if (job) say(els.msg, null, (KIND[job.kind] || "Job") + " running: " + (job.message || job.stage || ""));
     else if (els.msg.className === "msg") say(els.msg, null, "");
   };
@@ -610,8 +1200,26 @@ VIEWS.project = async (root, ctx, { pid }) => {
     els.cards.replaceChildren();
     const clips = [...project.clips].sort((a, b) => (b.score || 0) - (a.score || 0) || a.start - b.start);
     if (!clips.length) {
-      const text = project.status === "analyzing" ? "Analyzing. Clips show up here when it finishes." : "No clips yet. Run Re-analyze or add one manually below.";
-      els.cards.append(el("div", { class: "empty", style: "grid-column:1/-1" }, el("b", { text: "No clips" }), text));
+      const box = el("div", { class: "empty", style: "grid-column:1/-1" }, el("b", { text: "Belum ada klip" }));
+      if (project.status === "analyzing") {
+        box.append(el("span", { class: "hint", text: "Sedang mencari momen menarik. Klip akan muncul otomatis." }));
+      } else {
+        box.append(el("span", { class: "hint", text: "Cari momen viral dengan AI atau tambah potongan klip manual." }),
+          el("div", { class: "bar", style: "justify-content:center;width:100%" },
+            el("button", { class: "btn primary small", type: "button", text: "Cari Momen Viral", "data-empty-act": "reanalyze" }),
+            el("button", { class: "btn small", type: "button", text: "Tambah Klip Manual", "data-empty-act": "manual" })));
+        box.addEventListener("click", (event) => {
+          const act = event.target.closest("[data-empty-act]")?.dataset.emptyAct;
+          if (act === "reanalyze") els.reanalyze.click();
+          else if (act === "manual") {
+            const tools = root.toolsBody?.closest("details");
+            if (tools) tools.open = true;
+            root.showToolTab?.("project");
+            $("#ac-title", root.toolsBody || root.root)?.focus();
+          }
+        });
+      }
+      els.cards.append(box);
       applyFilter();
       return;
     }
@@ -619,29 +1227,35 @@ VIEWS.project = async (root, ctx, { pid }) => {
       const thumb = "/media/" + pid + "/clips/" + clip.id + "/thumb.jpg?s=" + clip.start;
       const score = Math.round(clip.score || 0);
       const name = clip.title || "clip";
-      els.cards.append(el("article", { class: "card" + (clip.selected ? "" : " off"), "data-cid": clip.id },
+      const hookBadge = el("span", { class: "badge hook-score", hidden: true });
+      drawHookScore(hookBadge, clip);
+      const titleHint = el("p", { class: "title-issues", "aria-live": "polite", hidden: true });
+      drawTitleIssues(titleHint, clip.title, clip.hook);
+      els.cards.append(el("article", { class: "card" + (clip.selected ? "" : " off"), "data-cid": clip.id, tabIndex: 0, "aria-label": "Buka klip " + name },
+        el("label", { class: "clip-bulk check" }, el("input", { type: "checkbox", checked: Boolean(clip.selected), "data-act": "select", "aria-label": "Pilih " + name })),
         el("button", { class: "thumb", type: "button", "data-act": "preview", "aria-label": "Preview " + name }, thumbImg(thumb),
-          el("span", { class: "score" + (score >= 75 ? " hi" : ""), text: "#" + (k + 1) + " · " + score, title: "Rank and viral score", "aria-label": "Rank " + (k + 1) + ", viral score " + score })),
+          el("span", { class: "score" + (score >= 75 ? " hi" : ""), text: "#" + (k + 1) + " · Skor " + score, title: "Skor AI, bukan jaminan jumlah penonton", "aria-label": "Peringkat " + (k + 1) + ", skor " + score })),
         el("div", { class: "card-body" },
           el("div", { class: "seg keep", role: "group", "aria-label": "Keep or discard " + name },
-            el("button", { type: "button", text: "Keep", "data-act": "keep", "aria-pressed": String(Boolean(clip.selected)) }),
-            el("button", { type: "button", text: "Discard", "data-act": "discard", "aria-pressed": String(!clip.selected) })),
-          el("input", { class: "title-in", value: clip.title || "", maxLength: 200, "data-act": "title", "aria-label": "Clip title" }),
-          el("p", { class: "reason", text: clip.reason || "" }),
+            el("button", { type: "button", text: "Pilih", "data-act": "keep", "aria-pressed": String(Boolean(clip.selected)) }),
+            el("button", { type: "button", text: "Lewati", "data-act": "discard", "aria-pressed": String(!clip.selected) })),
+          el("input", { class: "title-in", value: clip.title || "", maxLength: 200, "data-act": "title", "aria-label": "Judul klip" }),
+          titleHint,
+          el("p", { class: "clip-hook", text: clip.hook || "Belum ada teks pembuka" }),
           el("details", { class: "card-hook" },
-            el("summary", { class: "hint", text: "Hook & description" }),
+            el("summary", { class: "hint" }, "Hook dan deskripsi", hookBadge),
+            el("p", { class: "hint", text: clip.reason || "" }),
             el("input", { class: "input", value: clip.hook || "", maxLength: 120, "data-act": "hook", placeholder: "Hook line", "aria-label": "Hook line" }),
             el("textarea", { class: "input", value: clip.description || "", maxLength: 2200, rows: 4, "data-act": "desc", placeholder: "Post description", "aria-label": "Post description" }),
             el("div", { class: "bar" },
-              el("button", { class: "btn ghost small", type: "button", text: "Copy", "data-act": "copydesc" }),
-              el("button", { class: "btn ghost small", type: "button", text: "Rewrite", "data-act": "regen", title: "Write a new hook and description with the AI model" }))),
-          el("div", { class: "meta" }, el("span", { text: clock(clip.start) + " - " + clock(clip.end) }), el("span", { text: Math.round(clip.end - clip.start) + "s" }))),
+              el("button", { class: "btn ghost small", type: "button", text: "Salin", "data-act": "copydesc" }),
+              el("button", { class: "btn ghost small", type: "button", text: "Tulis ulang", "data-act": "regen", title: "Tulis hook dan deskripsi baru dengan AI" }))),
+          el("div", { class: "meta" }, el("span", { text: clock(clip.start) + " - " + clock(clip.end) }), el("span", { text: Math.round(clip.end - clip.start) + " dtk" }))),
         el("div", { class: "card-foot" },
-          el("a", { class: "btn small", href: "#/p/" + pid + "/edit/" + clip.id, text: "Edit" }),
-          el("button", { class: "btn small", type: "button", text: "Preview", "data-act": "preview" }),
-          el("button", { class: "btn small", type: "button", text: "Duplicate", "data-act": "duplicate" }),
-          el("span", { style: "flex:1" }),
-          el("button", { class: "btn ghost small danger", type: "button", text: "Delete", "data-act": "delete" }))));
+          el("a", { class: "btn primary small", href: "#/p/" + pid + "/edit/" + clip.id, text: "Edit", "data-act": "open" }),
+          el("button", { class: "btn small", type: "button", text: "Putar", "data-act": "preview" }),
+          el("button", { class: "btn small", type: "button", text: "Gandakan", "data-act": "duplicate" }),
+          el("button", { class: "btn ghost small danger", type: "button", text: "Hapus", "data-act": "delete" }))));
     });
     applyFilter();
   };
@@ -656,13 +1270,14 @@ VIEWS.project = async (root, ctx, { pid }) => {
       card.hidden = filter === "keep" ? !on : filter === "off" ? on : false;
     }
     const [all, keep, off] = els.filter.querySelectorAll("button");
-    all.textContent = "All " + total;
-    keep.textContent = "Kept " + kept;
-    off.textContent = "Discarded " + (total - kept);
-    els.gcount.textContent = total ? "Ranked by viral score" : "";
-    els.render.textContent = "Render kept (" + kept + ")";
-    els.selall.textContent = total && kept === total ? "Discard all" : "Keep all";
+    all.textContent = "Semua " + total;
+    keep.textContent = "Dipilih " + kept;
+    off.textContent = "Dilewati " + (total - kept);
+    els.gcount.textContent = total ? "Diurutkan dari skor tertinggi" : "";
+    els.render.textContent = "Ekspor Semua Terpilih (" + kept + ")";
+    els.selall.textContent = total && kept === total ? "Lepas semua" : "Pilih semua";
     els.selall.disabled = !total;
+    root.selectionChanged?.();
     lockActions();
   };
 
@@ -707,35 +1322,35 @@ VIEWS.project = async (root, ctx, { pid }) => {
     const titles = Object.fromEntries(project.clips.map((clip) => [clip.id, clip.title]));
     els.rcount.textContent = project.renders.length ? String(project.renders.length) : "";
     if (!project.renders.length) {
-      els.renders.append(el("div", { class: "hint", text: "Nothing rendered yet. Keep clips and press Render kept." }));
+      els.renders.append(el("div", { class: "hint", text: "Belum ada hasil. Pilih klip lalu tekan Export Semua Terpilih." }));
       return;
     }
     for (const item of [...project.renders].reverse()) {
-      const label = (titles[item.clip_id] || "Deleted clip") + " · " + item.format + " · " + item.lang;
+      const title = titles[item.clip_id] || "Klip dihapus", label = title + " · " + item.format + " · " + item.lang;
       els.renders.append(el("div", { class: "render", "data-rid": item.id },
-        el("span", { text: label, title: label }),
+        el("div", { class: "render-info" }, el("b", { text: title, title: label }), el("span", { class: "hint", text: item.format + " · " + item.lang })),
         el("div", { class: "bar" },
-          el("button", { class: "btn small", type: "button", text: "Play", "data-act": "play", "data-url": item.url }),
-          el("a", { class: "btn small", href: item.download, text: "Download", download: "" }),
+          el("button", { class: "btn small", type: "button", text: "Putar", "data-act": "play", "data-url": item.url }),
+          el("a", { class: "btn small", href: item.download, text: "Unduh", download: "" }),
           // Backend reveals the exported copy when the render has one, else the project file.
-          el("button", { class: "btn small", type: "button", text: item.exported ? "Open folder" : "Show", "data-act": "reveal", title: item.exported || "Show in the project folder" }),
-          el("button", { class: "btn ghost small danger", type: "button", text: "Delete", "data-act": "rdelete" }))));
+          el("button", { class: "btn ghost small", type: "button", text: "Buka folder", "data-act": "reveal", title: item.exported || "Tampilkan di folder project" }),
+          el("button", { class: "btn ghost small danger", type: "button", text: "Hapus", "data-act": "rdelete" }))));
     }
   };
 
   const drawLangs = () => {
     const current = els.lang.value || project.language;
     els.lang.replaceChildren(...(project.languages.length ? project.languages : [project.language || ""]).map((lang) =>
-      el("option", { value: lang, text: !lang ? "original" : lang + (lang === project.language ? " (original)" : "") })));
+      el("option", { value: lang, text: !lang ? "asli" : lang + (lang === project.language ? " (asli)" : "") })));
     if ([...els.lang.options].some((option) => option.value === current)) els.lang.value = current;
   };
 
   const load = async () => {
     await save.flush();
     project = await ctx.api("/api/projects/" + pid);
-    els.name.textContent = project.name;
-    Header.set(project.name);
-    els.status.textContent = project.status;
+    els.name.textContent = root.openClip ? "Klip (" + project.clips.length + ")" : project.name;
+    if (!root.openClip) Header.set(project.name);
+    els.status.textContent = ({ ready: "Siap", error: "Gagal", new: "Baru", analyzing: "Mencari momen", rendering: "Mengekspor" })[project.status] || "Memproses";
     els.status.className = "badge" + (project.status === "ready" ? " ok" : project.status === "error" ? " bad" : project.status === "new" ? "" : " run");
     els.sub.textContent = clock(project.source.duration) + " · " + project.source.width + "x" + project.source.height;
     if (project.status === "error" && project.error) say(els.msg, false, project.error);
@@ -743,12 +1358,65 @@ VIEWS.project = async (root, ctx, { pid }) => {
     drawCards();
     drawRenders();
     lockActions();
+    root.projectChanged?.(project);
   };
+  root.refresh = load;
 
+  ctx.on(window, "clipx-template-applied", (event) => { if (event.detail.pid === pid) load().catch((error) => { if (ctx.alive) say(els.msg, false, error.message); }); });
   try { await load(); } catch (error) {
     if (ctx.alive) { els.cards.replaceChildren(el("div", { class: "err-box", text: error.message })); }
     return;
   }
+  ctx.on(els.batchTemplate, "click", async () => {
+    els.batchTemplate.disabled = true;
+    try {
+      const { templates } = await ctx.api("/api/layout-templates");
+      if (!ctx.alive) return;
+      const tiles = el("div", { class: "layout-tiles" });
+      const faces = el("input", { type: "checkbox" });
+      const cancel = el("button", { class: "btn", type: "button", text: "Batal" });
+      const picker = el("section", { class: "template-picker" }, el("h2", { text: "Terapkan template ke semua" }), el("p", { class: "hint", text: "Mengubah semua klip, termasuk yang dilewati. Export tetap memakai klip terpilih." }), tiles, el("label", { class: "check" }, faces, " Deteksi wajah"), cancel);
+      if (root.toolsBody) root.toolsBody.prepend(picker); else els.cards.before(picker);
+      ctx.on(cancel, "click", () => { picker.remove(); lockActions(); });
+      templateTiles(tiles, templates, "", async (id) => {
+        tiles.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+        try {
+          await save.flush();
+          if (failedSaves.size) throw new Error("Edit belum tersimpan. Simpan ulang sebelum menerapkan template.");
+          const data = await ctx.api("/api/projects/" + pid + "/template", { method: "POST", json: { id, clip_ids: project.clips.map((c) => c.id), detect_faces: faces.checked } });
+          if (data.job) Jobs.add(data.job); else await load();
+          picker.remove(); say(els.msg, true, data.job ? "Wajah sedang dicari. Progres ada di Proses." : "Template diterapkan ke semua klip.");
+        } catch (error) { say(els.msg, false, templateError(error)); tiles.querySelectorAll("button").forEach((b) => { b.disabled = false; }); }
+        finally { lockActions(); }
+      });
+    } catch (error) { if (ctx.alive) say(els.msg, false, templateError(error)); lockActions(); }
+  });
+  const postBox = el("section", { class: "stack post-defaults" });
+  const fmtSec = root.toolsBody?.querySelector('[data-psec="format"]');
+  if (fmtSec) fmtSec.append(postBox);
+  else if (root.toolsBody) root.toolsBody.append(postBox);
+  else els.cards.before(postBox);
+  postBox.append(el("h2", { text: "Tambahan deskripsi" }));
+  const posts = postFields(ctx, postBox, project);
+  const postMessage = el("p", { class: "msg", "aria-live": "polite" });
+  const postSave = el("button", { class: "btn", type: "button", text: "Simpan tambahan" });
+  const postApply = el("button", { class: "btn", type: "button", text: "Pakai di semua klip" });
+  postBox.append(el("div", { class: "bar" }, postSave, postApply), el("p", { class: "hint", text: "Pengaturan dipakai saat Cari ulang dan Tulis ulang. Deskripsi manual tidak berubah sampai diterapkan atau ditulis ulang." }), postMessage);
+  const savePosts = async (apply) => {
+    let body;
+    try { body = posts.read(); } catch (error) { say(postMessage, false, error.message); return; }
+    postSave.disabled = postApply.disabled = true;
+    try {
+      await save.flush();
+      const next = await ctx.api("/api/projects/" + pid, { method: "PATCH", json: body });
+      Object.assign(project, { post_tags: next.post_tags, post_source: next.post_source });
+      if (apply) { project = await ctx.api("/api/projects/" + pid + "/posts/apply", { method: "POST" }); drawCards(); }
+      if (ctx.alive) say(postMessage, true, apply ? "Tambahan diterapkan ke semua klip." : "Tambahan tersimpan untuk Tulis ulang.");
+    } catch (error) { if (ctx.alive) say(postMessage, false, error.message); }
+    finally { if (ctx.alive) postSave.disabled = postApply.disabled = false; }
+  };
+  ctx.on(postSave, "click", () => savePosts(false));
+  ctx.on(postApply, "click", () => savePosts(true));
 
   // Branding: {} override = global. Custom stores only the fields edited here; the backend merges them per field over global.
   let customMode = Object.keys(project.branding || {}).length > 0;
@@ -772,7 +1440,7 @@ VIEWS.project = async (root, ctx, { pid }) => {
   fillBranding();
   ctx.on(els.bscope, "change", async () => {
     if (els.bscope.value === "custom") { customMode = true; fillBranding(); return; }
-    if (Object.keys(project.branding || {}).length && !confirm("Drop this project's branding and use the global settings?")) { els.bscope.value = "custom"; return; }
+    if (Object.keys(project.branding || {}).length && !await ask({ title: "Atur ulang Brand Kit", text: "Hapus pengaturan Brand Kit project ini dan pakai pengaturan utama?", ok: "Atur ulang", danger: true })) { els.bscope.value = "custom"; return; }
     els.bscope.disabled = true;
     try {
       await putBranding({});
@@ -788,7 +1456,7 @@ VIEWS.project = async (root, ctx, { pid }) => {
     if (job.project_id !== pid) return;
     lockActions();
     if (["done", "error", "cancelled"].includes(job.status)) {
-      if (job.status === "done") say(els.msg, true, (KIND[job.kind] || "Job") + " finished.");
+      if (job.status === "done") say(els.msg, true, job.message === "No part matches the prompt." ? job.message : (KIND[job.kind] || "Job") + " finished.");
       load().catch(() => {});
     }
   }));
@@ -797,33 +1465,44 @@ VIEWS.project = async (root, ctx, { pid }) => {
     const act = event.target.dataset.act;
     const field = { title: "title", hook: "hook", desc: "description" }[act];
     if (!field) return;
-    const cid = event.target.closest("[data-cid]").dataset.cid;
+    const card = event.target.closest("[data-cid]"), cid = card.dataset.cid;
     const value = event.target.value;
     const clip = project.clips.find((item) => item.id === cid);
-    if (clip) clip[field] = value;
-    save.call(field[0] + cid, () => patchClip(cid, { [field]: value }));
+    if (clip) {
+      clip[field] = value;
+      if (field === "hook") { hookRevisions.set(cid, (hookRevisions.get(cid) || 0) + 1); delete clip.hook_score; drawHookScore(card.querySelector(".hook-score"), clip); }
+      if (field === "title" || field === "hook") drawTitleIssues(card.querySelector(".title-issues"), clip.title, clip.hook);
+    }
+    const revision = hookRevisions.get(cid);
+    save.call(field[0] + cid, () => patchClip(cid, { [field]: value }, revision));
   });
   const setSelected = (clip, card) => {
     card.classList.toggle("off", !clip.selected);
     const [keep, discard] = card.querySelectorAll(".keep button");
     keep.setAttribute("aria-pressed", String(clip.selected));
     discard.setAttribute("aria-pressed", String(!clip.selected));
+    card.querySelector('[data-act="select"]').checked = Boolean(clip.selected);
     save.call("s" + clip.id, () => patchClip(clip.id, { selected: clip.selected }));
   };
   ctx.on(els.cards, "click", async (event) => {
     const button = event.target.closest("[data-act]");
-    if (!button) return;
+    if (!button) {
+      const card = event.target.closest("[data-cid]");
+      if (card && !event.target.closest("input, textarea, button, a, summary, label, details")) root.openClip?.(card.dataset.cid);
+      return;
+    }
     const act = button.dataset.act;
     const card = button.closest("[data-cid]");
     const clip = project.clips.find((item) => item.id === card.dataset.cid);
     if (!clip) return;
-    if (act === "keep" || act === "discard") {
-      clip.selected = act === "keep";
+    if (act === "open" && root.openClip) { event.preventDefault(); root.openClip(clip.id); return; }
+    if (act === "keep" || act === "discard" || act === "select") {
+      clip.selected = act === "select" ? button.checked : act === "keep";
       setSelected(clip, card);
       applyFilter();
       return;
     }
-    if (act === "preview") { openPreview(clip); return; }
+    if (act === "preview") { if (root.openClip) root.openClip(clip.id); else openPreview(clip); return; }
     if (act === "copydesc") {
       const ok = await copyText(card.querySelector("[data-act=desc]").value);
       say(els.msg, ok, ok ? "Description copied." : "Could not copy. Select the text and press Ctrl+C.");
@@ -833,23 +1512,24 @@ VIEWS.project = async (root, ctx, { pid }) => {
       const cid = clip.id;
       const fields = card.querySelectorAll("[data-act=hook], [data-act=desc]");
       button.disabled = true;
-      button.textContent = "Writing...";
+      button.textContent = typeof window.tr === "function" ? window.tr("Menulis...") : "Menulis...";
       fields.forEach((node) => { node.disabled = true; });
       try {
         await save.flush();
         const next = await ctx.api("/api/projects/" + pid + "/clips/" + cid + "/hook", { method: "POST", json: { fields: ["hook", "description"] } });
         // The gallery may have reloaded meanwhile: write into whatever is current now.
         const live = project.clips.find((item) => item.id === cid);
-        if (live) { live.hook = next.hook || ""; live.description = next.description || ""; }
+        if (live) { live.hook = next.hook || ""; live.description = next.description || ""; live.hook_score = next.hook_score; }
         const now = els.cards.querySelector('[data-cid="' + cid + '"]');
         if (!now) return;
         now.querySelector("[data-act=hook]").value = next.hook || "";
         now.querySelector("[data-act=desc]").value = next.description || "";
+        if (live) { drawHookScore(now.querySelector(".hook-score"), live); drawTitleIssues(now.querySelector(".title-issues"), live.title, live.hook); }
         say(els.msg, true, "Hook and description rewritten.");
       } catch (error) {
         if (ctx.alive) say(els.msg, false, aiError(error));
       } finally {
-        if (ctx.alive) { button.disabled = false; button.textContent = "Rewrite"; fields.forEach((node) => { node.disabled = false; }); }
+        if (ctx.alive) { button.disabled = false; button.textContent = "Tulis ulang"; fields.forEach((node) => { node.disabled = false; }); }
       }
       return;
     }
@@ -863,11 +1543,15 @@ VIEWS.project = async (root, ctx, { pid }) => {
       } catch (error) { if (ctx.alive) { button.disabled = false; say(els.msg, false, error.message); } }
       return;
     }
-    if (act !== "delete" || !confirm("Delete this clip?")) return;
+    if (act === "delete" && root.beforeEdit && !await root.beforeEdit()) return;
+    if (act !== "delete" || !await ask({ title: "Hapus klip", text: "Hapus klip ini?", ok: "Hapus", danger: true }) || !ctx.alive) return;
     try {
       await ctx.api("/api/projects/" + pid + "/clips/" + card.dataset.cid, { method: "DELETE" });
       await load();
     } catch (error) { if (ctx.alive) say(els.msg, false, error.message); }
+  });
+  ctx.on(els.cards, "keydown", (event) => {
+    if (event.target.matches("article[data-cid]") && ["Enter", " "].includes(event.key)) { event.preventDefault(); root.openClip?.(event.target.dataset.cid); }
   });
   ctx.on(els.selall, "click", () => {
     const all = project.clips.every((clip) => clip.selected);
@@ -880,6 +1564,10 @@ VIEWS.project = async (root, ctx, { pid }) => {
     applyFilter();
   });
   ctx.on(els.render, "click", async () => {
+    if (root.beforeExport) {
+      if (!await root.beforeExport()) return;
+      await load();
+    }
     const ids = project.clips.filter((clip) => clip.selected)
       .sort((a, b) => (b.score || 0) - (a.score || 0) || a.start - b.start).map((clip) => clip.id);
     if (!ids.length) { say(els.msg, false, "Keep at least one clip."); return; }
@@ -890,7 +1578,8 @@ VIEWS.project = async (root, ctx, { pid }) => {
     } catch (error) { if (ctx.alive) say(els.msg, false, error.message); }
   });
   ctx.on(els.srt, "click", async () => {
-    if (!confirm("Importing a .srt replaces this project's transcript (and drops translations). Continue?")) return;
+    if (root.beforeEdit && !await root.beforeEdit()) return;
+    if (!await ask({ title: "Impor transkrip", text: "Impor .srt mengganti transkrip project dan menghapus terjemahan. Lanjutkan?", ok: "Impor", danger: true }) || !ctx.alive) return;
     let json = null;
     try {
       const path = await pickPath(ctx, "srt");
@@ -919,7 +1608,8 @@ VIEWS.project = async (root, ctx, { pid }) => {
     try { await Jobs.run("/api/projects/" + pid + "/translate", { lang }); els.tlang.value = ""; drawTlang(); } catch (error) { if (ctx.alive) say(els.msg, false, error.message); }
   });
   ctx.on(els.reanalyze, "click", async () => {
-    if (project.clips.length && !confirm("Re-analyze replaces the current clips. Continue?")) return;
+    if (root.beforeEdit && !await root.beforeEdit()) return;
+    if (project.clips.length && !await ask({ title: "Cari ulang", text: "Cari ulang mengganti semua klip saat ini. Lanjutkan?", ok: "Cari ulang", danger: true })) return;
     const o = project.options || {};
     const body = {
       direction: o.direction || "", count: o.count || CONFIG.clip_count || 5,
@@ -931,14 +1621,18 @@ VIEWS.project = async (root, ctx, { pid }) => {
   ctx.on(els.reveal, "click", () => api("/api/reveal", { method: "POST", json: { pid } }).catch((error) => toast(error.message)));
   ctx.on(els.addform, "submit", async (event) => {
     event.preventDefault();
-    const start = parseTime($("#ac-start", root.root).value);
-    const end = parseTime($("#ac-end", root.root).value);
-    if (!(end > start)) { say(els.msg, false, "End must be after start. Use m:ss or seconds."); return; }
+    const startInput = $("#ac-start", els.addform), endInput = $("#ac-end", els.addform);
+    const start = parseTime(startInput.value), end = parseTime(endInput.value);
+    const errors = [[startInput, !startInput.value.trim() || !Number.isFinite(start) || start < 0 ? "Isi waktu mulai yang valid (m:ss atau detik)." : ""],
+      [endInput, !endInput.value.trim() || !Number.isFinite(end) ? "Isi waktu selesai yang valid (m:ss atau detik)." : end <= start ? "Waktu selesai harus setelah waktu mulai." : end > project.source.duration ? "Waktu selesai melewati durasi video." : ""]];
+    for (const [input, text] of errors) { const hint = $("#" + input.id + "-error", els.addform); hint.textContent = text; hint.hidden = !text; input.setAttribute("aria-invalid", String(Boolean(text))); }
+    say($("#ac-message", els.addform), true, "");
+    const invalid = errors.find(([, text]) => text); if (invalid) { invalid[0].focus(); return; }
     try {
-      await ctx.api("/api/projects/" + pid + "/clips", { method: "POST", json: { start, end, title: $("#ac-title", root.root).value.trim() || "Untitled" } });
+      await ctx.api("/api/projects/" + pid + "/clips", { method: "POST", json: { start, end, title: manualTitle.value.trim() || "Tanpa judul" } });
       event.target.reset();
       await load();
-    } catch (error) { if (ctx.alive) say(els.msg, false, error.message); }
+    } catch (error) { if (ctx.alive) say($("#ac-message", els.addform), false, "Klip gagal ditambahkan: " + error.message); }
   });
   ctx.on(els.renders, "click", async (event) => {
     const button = event.target.closest("[data-act]");
@@ -947,12 +1641,12 @@ VIEWS.project = async (root, ctx, { pid }) => {
     if (button.dataset.act === "play") {
       closePreview();
       killMedia(els.player);
-      els.player.replaceChildren(el("video", { controls: true, autoplay: true, src: button.dataset.url, "aria-label": "Render preview" }));
+      els.player.replaceChildren(el("video", { controls: true, autoplay: true, src: button.dataset.url, "aria-label": "Pratinjau hasil ekspor" }));
       els.player.hidden = false;
       els.player.scrollIntoView({ block: "nearest", inline: "nearest" });
     } else if (button.dataset.act === "reveal") {
       api("/api/reveal", { method: "POST", json: { pid, rid } }).catch((error) => toast(error.message));
-    } else if (button.dataset.act === "rdelete" && confirm("Delete this render file?")) {
+    } else if (button.dataset.act === "rdelete" && await ask({ title: "Hapus hasil ekspor", text: "Hapus file hasil ekspor ini?", ok: "Hapus", danger: true }) && ctx.alive) {
       try { await ctx.api("/api/projects/" + pid + "/renders/" + rid, { method: "DELETE" }); await load(); } catch (error) { if (ctx.alive) say(els.msg, false, error.message); }
     }
   });
@@ -961,26 +1655,27 @@ VIEWS.project = async (root, ctx, { pid }) => {
 VIEWS.history = async (root, ctx) => {
   const { els } = root;
   const draw = (projects) => {
-    els.count.textContent = projects.length ? projects.length + (projects.length === 1 ? " project" : " projects") : "";
+    els.count.textContent = projects.length ? projects.length + " project" : "";
     els.grid.replaceChildren();
     if (!projects.length) {
-      els.grid.append(el("div", { class: "empty", style: "grid-column:1/-1" }, el("b", { text: "No projects yet" }), "Import a video to start. ", el("a", { href: "#/new", text: "New project" })));
+      els.grid.append(el("div", { class: "empty", style: "grid-column:1/-1" }, el("b", { text: "Belum ada project" }), "Pilih video atau tempel tautan di atas untuk mulai."));
       return;
     }
     for (const p of projects) {
       const img = thumbImg(p.thumb);
       const badge = p.status === "ready" ? " ok" : p.status === "error" ? " bad" : p.status === "new" ? "" : " run";
+      const statusLabel = ({ ready: "Siap", error: "Gagal", new: "Baru", analyzing: "Mencari", rendering: "Ekspor", importing: "Mengimpor" })[p.status] || p.status;
       els.grid.append(el("article", { class: "pcard", "data-pid": p.id },
         el("div", { class: "thumb" }, el("a", { href: "#/p/" + p.id, tabIndex: -1, "aria-label": p.name }, img)),
         el("div", { class: "body" },
           el("a", { class: "name", href: "#/p/" + p.id, text: p.name, title: p.name }),
-          el("div", { class: "meta" }, el("span", { text: clock(p.duration) + " · " + p.clip_count + " clips · " + p.render_count + " renders" }), el("span", { class: "badge" + badge, text: p.status })),
+          el("div", { class: "meta" }, el("span", { text: clock(p.duration) + " · " + p.clip_count + " klip · " + p.render_count + " hasil Export" }), el("span", { class: "badge" + badge, text: statusLabel })),
           el("span", { class: "hint", text: new Date(p.updated).toLocaleString() })),
         el("div", { class: "foot" },
-          el("a", { class: "btn small", href: "#/p/" + p.id, text: "Open" }),
-          el("button", { class: "btn ghost small", type: "button", text: "Rename", "data-act": "rename" }),
+          el("a", { class: "btn primary small", href: "#/p/" + p.id, text: "Buka" }),
+          el("button", { class: "btn ghost small", type: "button", text: "Ganti nama", "data-act": "rename" }),
           el("span", { style: "flex:1" }),
-          el("button", { class: "btn ghost small danger", type: "button", text: "Delete", "data-act": "delete" }))));
+          el("button", { class: "btn ghost small danger", type: "button", text: "Hapus", "data-act": "delete" }))));
     }
   };
   const load = async () => draw(await ctx.api("/api/projects"));
@@ -992,11 +1687,11 @@ VIEWS.history = async (root, ctx) => {
     try {
       if (button.dataset.act === "rename") {
         const current = card.querySelector(".name").textContent;
-        const name = (prompt("Project name", current) || "").trim();
+        const name = (await ask({ title: "Nama project", input: true, value: current, ok: "Simpan" }) || "").trim();
         if (!name || name === current) return;
         await ctx.api("/api/projects/" + pid, { method: "PATCH", json: { name } });
       } else {
-        if (!confirm("Delete this project and its renders? The original video is kept.")) return;
+        if (!await ask({ title: "Hapus project", text: "Hapus project ini beserta hasil exportnya? Video asli tetap tersimpan.", ok: "Hapus", danger: true }) || !ctx.alive) return;
         await ctx.api("/api/projects/" + pid, { method: "DELETE" });
       }
       await load();
@@ -1008,58 +1703,255 @@ VIEWS.history = async (root, ctx) => {
   try { await load(); } catch (error) { if (ctx.alive) say(els.msg, false, error.message); }
 };
 
+VIEWS.gallery = async (root, ctx) => {
+  const { els } = root, searchDelay = debouncer(250);
+  let range = "all", offset = 0, sequence = 0, loading = false, items = [], images = context(), closePlayer = () => {};
+  const queue = [];
+  let active = 0;
+  const pump = () => {
+    while (active < 3 && queue.length && ctx.alive) {
+      const { img, url, owner } = queue.shift();
+      if (!owner.alive) continue;
+      active++;
+      fetch(url, { signal: owner.signal }).then((response) => {
+        if (!response.ok) throw new Error("Thumbnail unavailable");
+        return response.blob();
+      }).then((blob) => {
+        if (!owner.alive) return;
+        const src = URL.createObjectURL(blob);
+        owner.defer(() => { img.removeAttribute("src"); URL.revokeObjectURL(src); });
+        img.src = src;
+        img.previousElementSibling.hidden = true;
+      }).catch(() => {
+        if (owner.alive) img.previousElementSibling.textContent = "Pratinjau tidak tersedia";
+      }).finally(() => { active--; pump(); });
+    }
+  };
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting || !entry.target.isConnected) continue;
+      const img = entry.target;
+      observer.unobserve(img);
+      queue.push({ img, url: img.dataset.thumb, owner: images });
+    }
+    pump();
+  }, { root: els.scroll, rootMargin: "160px" });
+  ctx.defer(() => { searchDelay.cancel(); observer.disconnect(); queue.length = 0; images.dispose(); closePlayer(); });
+  const play = (item, opener) => {
+    if (item.missing) return;
+    closePlayer();
+    const media = context(), video = el("video", { controls: true, autoplay: true, playsInline: true, src: item.url, "aria-label": item.title });
+    const close = el("button", { class: "btn", type: "button", text: "Tutup" });
+    const dialog = el("dialog", { class: "xd gallery-player", "aria-labelledby": "gallery-player-title" },
+      el("div", { class: "xd-in" }, el("header", { class: "xd-head" }, el("h2", { id: "gallery-player-title", text: item.title }), el("span", { class: "grow" }), close), video));
+    let closed = false;
+    closePlayer = () => {
+      if (closed) return;
+      closed = true;
+      media.dispose(); killMedia(dialog); dialog.close(); dialog.remove();
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+    media.on(close, "click", () => closePlayer());
+    media.on(dialog, "close", () => closePlayer());
+    media.on(video, "error", () => toast("Video hasil export tidak tersedia. Muat ulang halaman untuk memeriksa file."));
+    document.body.append(dialog); dialog.showModal(); close.focus();
+  };
+  const button = (text, action, className = "") => el("button", { class: "btn small " + className, type: "button", text, "data-gallery-act": action });
+  const card = (item, index) => {
+    const preview = el("div", { class: "gallery-preview" }, el("span", { class: "gallery-placeholder", text: item.missing ? "File tidak ada" : "Memuat pratinjau" }));
+    if (!item.missing) {
+      const img = el("img", { alt: "", loading: "lazy", decoding: "async", "data-thumb": item.thumbnail });
+      preview.append(img); observer.observe(img);
+    }
+    preview.append(el("span", { class: "gallery-duration", text: item.durationLabel }), el("span", { class: "gallery-score", text: item.scoreLabel, title: "Skor viral AI dari 100" }));
+    const actions = el("div", { class: "gallery-actions" });
+    if (!item.missing) actions.append(button("Putar", "play", "primary"), el("a", { class: "btn small", href: item.url + "?download=1", download: "", text: "Unduh" }));
+    if (item.editUrl) actions.append(el("a", { class: "btn small", href: item.editUrl, text: "Edit ulang" }));
+    if (!item.missing) actions.append(button("Buka folder", "reveal"));
+    actions.append(button(item.missing ? "Hapus dari daftar" : "Hapus file", "delete", "danger"));
+    preview.append(actions);
+    return el("article", { class: "gallery-card" + (item.missing ? " missing" : ""), role: "listitem", tabIndex: index ? -1 : 0, "data-index": index,
+      "aria-label": item.title + ". " + item.durationLabel + ". " + item.scoreLabel + (item.missing ? ". File hilang" : ". Tekan Enter untuk putar") }, preview,
+      el("div", { class: "gallery-details" }, el("h2", { text: item.title, title: item.title }),
+        el("a", { href: "#/p/" + item.project_id, text: item.project_name, title: item.project_name }),
+        el("div", { class: "gallery-meta" }, el("time", { dateTime: item.created, text: item.dateLabel }), el("span", { text: item.formatLabel }))));
+  };
+  const load = async (append = false) => {
+    const seq = ++sequence;
+    loading = true; els.more.disabled = true; els.grid.setAttribute("aria-busy", "true"); say(els.msg, null, "");
+    if (!append) {
+      offset = 0; items = []; observer.disconnect(); queue.length = 0; images.dispose(); images = context();
+      els.more.hidden = true;
+      els.grid.replaceChildren(...Array.from({ length: 8 }, () => el("div", { class: "gallery-skeleton", "aria-hidden": "true" }, el("div"), el("span"), el("span"))));
+    }
+    try {
+      const result = await ctx.api("/api/renders?" + galleryQuery({ q: els.search.value, range, sort: els.sort.value, offset }));
+      if (!ctx.alive || seq !== sequence) return;
+      const start = items.length;
+      items.push(...result.items.map(galleryModel)); offset = items.length;
+      if (!append) els.grid.replaceChildren();
+      els.grid.append(...items.slice(start).map((item, i) => card(item, start + i)));
+      els.count.textContent = result.total + " hasil export";
+      els.more.hidden = offset >= result.total;
+      if (!items.length) els.grid.append(el("div", { class: "empty gallery-empty" },
+        el("b", { text: els.search.value.trim() || range !== "all" ? "Tidak ada hasil yang cocok" : "Belum ada hasil export" }),
+        el("p", { text: els.search.value.trim() || range !== "all" ? "Coba kata kunci lain atau pilih Semua." : "Ekspor klip dari salah satu project. Hasil akan tampil di sini." }),
+        el("a", { class: "btn", href: "#/new", text: "Buka Beranda" })));
+    } catch (error) {
+      if (ctx.alive && seq === sequence) {
+        if (!append) els.grid.replaceChildren();
+        say(els.msg, false, "Gagal memuat hasil export. " + error.message);
+        els.more.hidden = false; els.more.textContent = "Coba lagi";
+      }
+    } finally {
+      if (ctx.alive && seq === sequence) { loading = false; els.more.disabled = false; els.grid.setAttribute("aria-busy", "false"); }
+    }
+  };
+  ctx.on(els.search, "input", () => { sequence++; searchDelay.call("search", () => load()); });
+  ctx.on(els.range, "click", (event) => {
+    const target = event.target.closest("[data-range]");
+    if (!target || range === target.dataset.range) return;
+    searchDelay.cancel(); range = target.dataset.range;
+    els.range.querySelectorAll("button").forEach((node) => node.setAttribute("aria-pressed", String(node === target)));
+    load();
+  });
+  ctx.on(els.sort, "change", () => { searchDelay.cancel(); load(); });
+  ctx.on(els.more, "click", () => { if (!loading) { els.more.textContent = "Muat lagi"; load(items.length > 0); } });
+  ctx.on(els.grid, "focusin", (event) => {
+    const target = event.target.closest(".gallery-card");
+    if (target) els.grid.querySelectorAll(".gallery-card").forEach((node) => { node.tabIndex = node === target ? 0 : -1; });
+  });
+  ctx.on(els.grid, "keydown", (event) => {
+    const target = event.target.closest(".gallery-card");
+    if (!target || event.target !== target || event.ctrlKey || event.metaKey || event.altKey) return;
+    const index = Number(target.dataset.index), cards = [...els.grid.querySelectorAll(".gallery-card")];
+    if (event.key === "Enter") { event.preventDefault(); play(items[index], target); return; }
+    const columns = Math.max(1, getComputedStyle(els.grid).gridTemplateColumns.split(" ").length);
+    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns, ArrowUp: -columns }[event.key];
+    const next = event.key === "Home" ? 0 : event.key === "End" ? cards.length - 1 : step ? Math.max(0, Math.min(cards.length - 1, index + step)) : -1;
+    if (next >= 0) { event.preventDefault(); cards[next].focus(); }
+  });
+  ctx.on(els.grid, "click", async (event) => {
+    const action = event.target.closest("[data-gallery-act]");
+    if (!action) return;
+    const item = items[Number(action.closest(".gallery-card").dataset.index)];
+    try {
+      if (action.dataset.galleryAct === "play") play(item, action);
+      else if (action.dataset.galleryAct === "reveal") {
+        if (CONFIG.desktop) await ctx.api("/api/reveal", { method: "POST", json: { pid: item.project_id, path: item.file } });
+        else if (await copyText(item.path)) toast("Lokasi file disalin.", true);
+        else toast("Tidak dapat menyalin lokasi file.");
+      } else if (await ask({ title: item.missing ? "Hapus dari daftar" : "Hapus file hasil export", text: item.missing ? "Hapus item yang file-nya hilang ini dari daftar? Klip tetap tersedia untuk diedit." : "Hapus permanen file video hasil export ini? Klip tetap bisa diedit di project.", ok: item.missing ? "Hapus" : "Hapus file", danger: true, signal: ctx.signal }) && ctx.alive) {
+        closePlayer();
+        await ctx.api("/api/projects/" + item.project_id + "/renders/" + item.id + (item.missing ? "?missing_only=1" : ""), { method: "DELETE" });
+        await load();
+      }
+    } catch (error) { if (ctx.alive) toast(error.message); }
+  });
+  ctx.defer(Jobs.on((job) => { if (job.kind === "render" && ["done", "error", "cancelled"].includes(job.status)) load(); }));
+  await load();
+};
+
+VIEWS.brand = async (root, ctx) => {
+  await configReady;
+  let branding = await ctx.api("/api/branding");
+  if (!ctx.alive) return;
+  const fill = brandingEditor(root.els.branding, ctx, {
+    data: () => branding,
+    save: async (change) => (branding = await api("/api/branding", { method: "PUT", json: change })),
+    readonly: () => false,
+    imageUrl: () => "/media/branding/watermark?global=1",
+  });
+  fill();
+  Header.use(ctx, { cmds: { save: () => fill.flush() } });
+};
+
 VIEWS.models = async (root, ctx) => {
   const { els } = root;
   await configReady;
+  if (!ctx.alive) return;
+  els.uilang.value = window.UI_LANG || "en";
+  ctx.on(els.uilang, "change", () => window.setUiLang(els.uilang.value));
+  ctx.on(els.settingsNav, "click", (event) => {
+    const button = event.target.closest("[data-settings]"); if (!button) return;
+    els.settingsNav.querySelectorAll("button").forEach((node) => { if (node === button) node.setAttribute("aria-current", "page"); else node.removeAttribute("aria-current"); });
+    root.root.querySelectorAll("[data-settings-panel]").forEach((panel) => { panel.hidden = panel.dataset.settingsPanel !== button.dataset.settings; });
+  });
+  const wantTab = sessionStorage.getItem("clipx.settingsTab");
+  if (wantTab) {
+    sessionStorage.removeItem("clipx.settingsTab");
+    els.settingsNav.querySelector('[data-settings="' + wantTab + '"]')?.click();
+  }
+  const drawProviders = () => els.providerCards.querySelectorAll("[data-provider]").forEach((button) => {
+    const selected = els.provider.value === "openrouter" || (els.provider.value === "custom" && /openrouter\.ai/i.test(els.base.value)) ? "openrouter" : els.provider.value;
+    button.setAttribute("aria-pressed", String(button.dataset.provider === selected));
+  });
+  ctx.on(els.providerCards, "click", (event) => {
+    const button = event.target.closest("[data-provider]"); if (!button || els.save.disabled) return;
+    const provider = button.dataset.provider;
+    els.provider.value = provider;
+    els.provider.dispatchEvent(new Event("change"));
+    els.provider.value = provider;
+    if (provider === "openrouter") { els.base.value = "https://openrouter.ai/api/v1"; els.model.value = ""; }
+    els.key.value = ""; els.key.type = "password"; els.toggle.textContent = "Tampilkan"; els.toggle.setAttribute("aria-pressed", "false");
+    els.basefield.closest("details").open = provider === "custom";
+    drawProviders(); els.key.focus();
+  });
+  ctx.on(els.base, "input", drawProviders);
+  if (sessionStorage.getItem("clipx.focusKey")) { sessionStorage.removeItem("clipx.focusKey"); els.key.focus(); els.key.scrollIntoView({ block: "center" }); }
+  keyboardSettings(root, ctx);
   const FB_HINT = {
-    manual: "Stop and show the error; you pick another model.",
-    auto: "Try the next model on rate limit, server error, missing model or timeout. Never on a key error.",
+    manual: "Berhenti dan tampilkan masalah; pilih model lain sendiri.",
+    auto: "Coba model berikutnya saat kuota, server, model, atau koneksi bermasalah. Tidak dicoba ulang jika kunci ditolak.",
   };
   let fallbacks = [], fbMode = "manual";
   const body = (model) => ({
-    provider: els.provider.value, base_url: els.base.value.trim(), model: model ?? els.model.value.trim(), api_key: els.key.value.trim(),
+    provider: els.provider.value === "openrouter" ? "custom" : els.provider.value,
+    base_url: els.base.value.trim(), model: model ?? els.model.value.trim(), api_key: els.key.value.trim(),
     fallback_models: fallbacks, fallback_mode: fbMode,
   });
   const drawFallbacks = () => {
     els.fblist.replaceChildren(...fallbacks.map((id, k) => el("div", { class: "fb-row", role: "listitem", "data-k": k },
       el("span", { class: "fb-n", text: String(k + 1) }),
-      el("input", { class: "input mono", value: id, list: "llmmodels", spellcheck: false, "data-fb": "edit", "aria-label": "Fallback model " + (k + 1) }),
-      el("button", { class: "btn ghost small", type: "button", text: "Up", "data-fb": "up", disabled: k === 0, "aria-label": "Move " + id + " up" }),
-      el("button", { class: "btn ghost small", type: "button", text: "Down", "data-fb": "down", disabled: k === fallbacks.length - 1, "aria-label": "Move " + id + " down" }),
-      el("button", { class: "btn ghost small", type: "button", text: "Test", "data-fb": "test", "aria-label": "Test " + id }),
-      el("button", { class: "btn ghost small danger", type: "button", text: "Remove", "data-fb": "del", "aria-label": "Remove " + id }))));
-    if (!fallbacks.length) els.fblist.append(el("span", { class: "hint", text: "None. Only the main model is used." }));
+      el("input", { class: "input mono", value: id, list: "llmmodels", spellcheck: false, "data-fb": "edit", "aria-label": "Model cadangan " + (k + 1) }),
+      el("button", { class: "btn ghost small", type: "button", text: "Naik", "data-fb": "up", disabled: k === 0, "aria-label": "Naikkan " + id }),
+      el("button", { class: "btn ghost small", type: "button", text: "Turun", "data-fb": "down", disabled: k === fallbacks.length - 1, "aria-label": "Turunkan " + id }),
+      el("button", { class: "btn ghost small", type: "button", text: "Tes", "data-fb": "test", "aria-label": "Tes " + id }),
+      el("button", { class: "btn ghost small danger", type: "button", text: "Hapus", "data-fb": "del", "aria-label": "Hapus " + id }))));
+    if (!fallbacks.length) els.fblist.append(el("span", { class: "hint", text: "Kosong. Hanya model utama yang digunakan." }));
     els.fbadd.disabled = els.fbnew.disabled = fallbacks.length >= 10;
     els.fbmode.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === fbMode)));
     els.fbhint.textContent = FB_HINT[fbMode];
   };
   // Returns an error text, or "" when id can go in the list (at index k, or appended).
   const fbProblem = (id, k = -1) => {
-    if (!id) return "Type a model ID.";
-    if (/[,\r\n]/.test(id)) return "Model IDs cannot contain commas.";
-    if (id === els.model.value.trim()) return id + " is already the main model.";
-    if (fallbacks.some((other, j) => other === id && j !== k)) return id + " is already in the list.";
-    if (k < 0 && fallbacks.length >= 10) return "At most 10 fallback models.";
+    if (!id) return "Ketik ID model dahulu.";
+    if (/[,\r\n]/.test(id)) return "ID model tidak boleh mengandung koma.";
+    if (id === els.model.value.trim()) return id + " sudah menjadi model utama.";
+    if (fallbacks.some((other, j) => other === id && j !== k)) return id + " sudah ada di daftar.";
+    if (k < 0 && fallbacks.length >= 10) return "Maksimal 10 model cadangan.";
     return "";
   };
   const apply = (config) => {
     setConfig(config);
-    els.now.textContent = config.llm_ready ? "Using " + config.provider + " / " + config.model : "Not set up";
-    els.provider.value = config.provider || "openai";
+    els.now.textContent = config.llm_ready ? "Aktif: " + config.provider + " / " + config.model : "Belum diatur";
+    els.provider.value = (config.provider === "custom" && /openrouter\.ai/i.test(config.base_url || "")) ? "openrouter" : (config.provider || "openai");
     els.base.value = config.base_url || "";
     els.model.value = config.model || "";
     els.key.value = "";
-    els.key.placeholder = config.has_key ? "saved · ••••" + (config.key_hint || "") : "paste your key";
-    els.basefield.classList.toggle("secondary", els.provider.value !== "custom");
+    els.key.type = "password"; els.toggle.textContent = "Tampilkan"; els.toggle.setAttribute("aria-pressed", "false");
+    els.key.placeholder = config.has_key ? "Tersimpan · ••••" + (config.key_hint || "") : "Tempel API Key";
+    els.basefield.classList.toggle("secondary", !["custom", "openrouter"].includes(els.provider.value));
     fallbacks = [...(config.fallback_models || [])];
     fbMode = config.fallback_mode === "auto" ? "auto" : "manual";
     drawFallbacks();
+    drawProviders();
   };
   apply(CONFIG);
   for (const name of Object.keys(CONFIG.providers || {})) {
     if (![...els.provider.options].some((o) => o.value === name)) els.provider.insertBefore(el("option", { value: name, text: name }), els.provider.lastElementChild);
   }
-  els.provider.value = CONFIG.provider || "openai";
+  els.provider.value = (CONFIG.provider === "custom" && /openrouter\.ai/i.test(CONFIG.base_url || "")) ? "openrouter" : (CONFIG.provider || "openai");
   ctx.on(els.fbadd, "click", () => {
     const id = els.fbnew.value.trim();
     const problem = fbProblem(id);
@@ -1112,16 +2004,23 @@ VIEWS.models = async (root, ctx) => {
     }
   });
   ctx.on(els.provider, "change", () => {
-    const preset = (CONFIG.providers || {})[els.provider.value];
-    if (preset) { els.base.value = preset.base_url || ""; els.model.value = preset.model || ""; }
-    els.basefield.classList.toggle("secondary", els.provider.value !== "custom");
+    if (els.provider.value === "openrouter") {
+      els.base.value = "https://openrouter.ai/api/v1";
+      els.model.value = "";
+      els.basefield.classList.remove("secondary");
+    } else {
+      const preset = (CONFIG.providers || {})[els.provider.value];
+      if (preset) { els.base.value = preset.base_url || ""; els.model.value = preset.model || ""; }
+      els.basefield.classList.toggle("secondary", els.provider.value !== "custom");
+    }
     // Fallbacks share the provider and key, so another provider's model IDs would not work.
-    if (fallbacks.length) { fallbacks = []; drawFallbacks(); say(els.msg, null, "Fallback list cleared for the new provider."); }
+    if (fallbacks.length) { fallbacks = []; drawFallbacks(); say(els.msg, null, "Daftar model cadangan direset untuk layanan baru."); }
+    drawProviders();
   });
   ctx.on(els.toggle, "click", () => {
     const show = els.key.type === "password";
     els.key.type = show ? "text" : "password";
-    els.toggle.textContent = show ? "Hide" : "Show";
+    els.toggle.textContent = show ? "Sembunyikan" : "Tampilkan";
     els.toggle.setAttribute("aria-pressed", String(show));
   });
   const send = async (path, pending) => {
@@ -1151,29 +2050,28 @@ VIEWS.models = async (root, ctx) => {
   if (CONFIG.llm_ready) loadModels(true);
   ctx.on(els.test, "click", async () => {
     try {
-      const data = await send("/api/settings/test", "Testing...");
-      say(els.msg, data.ok, data.message || (data.ok ? "Works." : "Test failed."));
+      const data = await send("/api/settings/test", "Menguji koneksi...");
+      say(els.msg, data.ok, data.message || (data.ok ? "Koneksi berhasil." : "Koneksi gagal. Periksa kunci dan alamat layanan."));
     } catch (error) { if (ctx.alive) say(els.msg, false, error.message); }
   });
   ctx.on(els.form, "submit", async (event) => {
     event.preventDefault();
     try {
-      apply(await send("/api/settings", "Saving..."));
-      say(els.msg, true, "Saved.");
+      apply(await send("/api/settings", "Menyimpan..."));
+      say(els.msg, true, "Tersimpan.");
     } catch (error) { if (ctx.alive) say(els.msg, false, error.message); }
   });
 
-  let branding = {};
   els.outdir.value = CONFIG.output_dir || "";
   const saveOut = async (value) => {
     els.outsave.disabled = true;
-    say(els.outmsg, null, "Saving...");
+    say(els.outmsg, null, "Menyimpan...");
     try {
       const data = await ctx.api("/api/settings/output", { method: "POST", json: { output_dir: value } });
       const dir = data && typeof data.output_dir === "string" ? data.output_dir : value;
       CONFIG = { ...CONFIG, output_dir: dir };
       els.outdir.value = dir;
-      say(els.outmsg, true, dir ? "Renders are copied to " + dir + "." : "Renders stay in the project folder only.");
+      say(els.outmsg, true, dir ? "Salinan hasil export disimpan ke " + dir + "." : "Hasil export hanya disimpan di folder project.");
     } catch (error) {
       if (ctx.alive) say(els.outmsg, false, error.message);
     } finally {
@@ -1191,24 +2089,17 @@ VIEWS.models = async (root, ctx) => {
       if (ctx.alive) say(els.outmsg, false, error.status === 404 ? "No folder dialog here. Type the full folder path." : error.message);
     }
   });
-  const fillBranding = brandingEditor(els.branding, ctx, {
-    data: () => branding,
-    save: async (change) => (branding = await api("/api/branding", { method: "PUT", json: change })),
-    readonly: () => false,
-    imageUrl: () => "/media/branding/watermark?global=1",
-  });
-  try { branding = await ctx.api("/api/branding"); } catch (error) { if (ctx.alive) say(els.msg, false, "Branding: " + error.message); }
-  if (ctx.alive) fillBranding();
+  els.branding.replaceChildren(el("a", { class: "btn", href: "#/brand", text: "Buka Brand Kit" }));
 
   const PRESET = { nvenc: "preset p4", qsv: "preset medium", amf: "quality balanced" };
   let gpu = null;
   const drawGpu = () => {
     const list = (gpu && gpu.gpus) || [];
-    els.gpuname.textContent = list.length ? list.map((g) => (g.vendor && !g.name.toUpperCase().startsWith(g.vendor.toUpperCase()) ? g.vendor.toUpperCase() + " " : "") + g.name).join(", ") : "No GPU found - using CPU";
+    els.gpuname.textContent = list.length ? list.map((g) => (g.vendor && !g.name.toUpperCase().startsWith(g.vendor.toUpperCase()) ? g.vendor.toUpperCase() + " " : "") + g.name).join(", ") : "GPU tidak terdeteksi — memakai CPU";
     const hw = gpu && gpu.active && isHwEnc(gpu.active.h264) ? gpu.active.h264 : "";
     els.gpuon.disabled = !hw;
     els.gpuon.checked = !!(hw && gpu.enabled);
-    els.gpusub.textContent = hw ? "Encoder: " + hw + " · " + PRESET[hw.split("_").pop()] : "No working hardware encoder";
+    els.gpusub.textContent = hw ? "Encoder: " + hw + " · " + PRESET[hw.split("_").pop()] : "Tidak ada encoder hardware aktif";
     const enc = encoderFor(gpu, "h264");
     els.gpuencname.textContent = enc.name;
     els.gpuenc.classList.toggle("on", enc.gpu);
@@ -1216,7 +2107,7 @@ VIEWS.models = async (root, ctx) => {
   const loadGpu = async (path, init) => {
     els.gpudetect.disabled = true;
     els.gpudetect.classList.add("busy");
-    if (init) say(els.gpumsg, null, "Detecting GPU...");
+    if (init) say(els.gpumsg, null, "Memeriksa GPU...");
     try {
       gpu = await ctx.api(path, init);
       if (!ctx.alive) return;
@@ -1244,4 +2135,84 @@ VIEWS.models = async (root, ctx) => {
     }
   });
   loadGpu("/api/gpu");
+
+  // In-app updater panel
+  let updInfo = null, updJob = "";
+  const drawUpdater = (info) => {
+    if (!info) return;
+    updInfo = info;
+    window.syncUpdateBadge?.(info);
+    const mode = info.portable ? "Portable" : info.frozen ? "Desktop" : "Dev";
+    els.updBadge.textContent = "v" + (info.current_version || "0.1.0");
+    els.updCur.textContent = "Versi saat ini: v" + (info.current_version || "0.1.0") + " · Mode " + mode;
+    els.updAuto.checked = Boolean(info.prefs?.auto_update);
+    els.updStartup.checked = Boolean(info.prefs?.check_on_startup ?? true);
+    if (document.activeElement !== els.updRepo) els.updRepo.value = info.prefs?.repo || "";
+    els.updToken.placeholder = info.prefs?.has_token ? "Tersimpan (..." + info.prefs.token_hint + ")" : "ghp_... / github_pat_...";
+    els.updInstall.hidden = !info.available || Boolean(info.staged);
+    els.updApply.hidden = !info.staged;
+    if (info.release_notes && (info.available || info.staged)) {
+      els.updNotes.textContent = (info.release_name ? info.release_name + "\n\n" : "") + info.release_notes;
+      els.updNotes.hidden = false;
+    } else {
+      els.updNotes.hidden = true;
+    }
+    if (info.error) say(els.updStatus, false, info.error);
+    else if (info.staged) say(els.updStatus, true, "Pembaruan v" + info.staged_version + " siap diterapkan. Klik Restart & Terapkan.");
+    else if (info.available) say(els.updStatus, true, "Versi baru v" + info.latest_version + " tersedia.");
+    else if (info.prefs?.last_checked) say(els.updStatus, null, "Aplikasi sudah menggunakan versi terbaru.");
+    else say(els.updStatus, null, "");
+  };
+  ctx.api("/api/updater").then((info) => { if (ctx.alive) drawUpdater(info); }).catch(() => {});
+  const saveUpdaterPref = async (patch) => {
+    try {
+      const next = await ctx.api("/api/updater/settings", { method: "POST", json: patch });
+      if (ctx.alive) drawUpdater(next);
+    } catch (error) { if (ctx.alive) say(els.updStatus, false, error.message); }
+  };
+  ctx.on(els.updAuto, "change", () => saveUpdaterPref({ auto_update: els.updAuto.checked }));
+  ctx.on(els.updStartup, "change", () => saveUpdaterPref({ check_on_startup: els.updStartup.checked }));
+  ctx.on(els.updSave, "click", async () => {
+    const patch = { repo: els.updRepo.value.trim() };
+    if (els.updToken.value.trim()) patch.token = els.updToken.value.trim();
+    els.updToken.value = "";
+    await saveUpdaterPref(patch);
+    if (ctx.alive && !updInfo?.error) say(els.updStatus, true, "Sumber pembaruan disimpan.");
+  });
+  ctx.on(els.updCheck, "click", async () => {
+    els.updCheck.disabled = true;
+    say(els.updStatus, null, "Memeriksa rilis terbaru...");
+    try {
+      const info = await ctx.api("/api/updater/check", { method: "POST" });
+      if (ctx.alive) drawUpdater(info);
+    } catch (error) { if (ctx.alive) say(els.updStatus, false, error.message); }
+    finally { if (ctx.alive) els.updCheck.disabled = false; }
+  });
+  ctx.on(els.updInstall, "click", async () => {
+    if (updJob) return;
+    els.updInstall.disabled = true;
+    say(els.updStatus, null, "Mengunduh pembaruan...");
+    try {
+      const job = await Jobs.run("/api/updater/install", {});
+      if (ctx.alive) updJob = job.id;
+    } catch (error) {
+      if (ctx.alive) { els.updInstall.disabled = false; say(els.updStatus, false, error.message); }
+    }
+  });
+  ctx.defer(Jobs.on((job) => {
+    if (job.id !== updJob || !["done", "error", "cancelled"].includes(job.status)) return;
+    updJob = "";
+    els.updInstall.disabled = false;
+    if (job.status !== "done") { say(els.updStatus, false, job.error || "Pembaruan dibatalkan."); return; }
+    ctx.api("/api/updater").then((info) => { if (ctx.alive) drawUpdater(info); }).catch(() => {});
+  }));
+  ctx.on(els.updApply, "click", async () => {
+    els.updApply.disabled = true;
+    try {
+      const res = await ctx.api("/api/updater/apply", { method: "POST" });
+      if (ctx.alive) say(els.updStatus, true, res.message || "Memulai ulang untuk menerapkan pembaruan...");
+    } catch (error) {
+      if (ctx.alive) { els.updApply.disabled = false; say(els.updStatus, false, error.message); }
+    }
+  });
 };
