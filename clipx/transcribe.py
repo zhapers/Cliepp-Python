@@ -118,7 +118,10 @@ _ALLOW_PATTERNS = [
 ]
 
 
-def _hf_hub_cache_dir() -> Path:
+def _hf_hub_cache_dir(cache_dir: str = "") -> Path:
+    custom = (cache_dir or "").strip()
+    if custom:
+        return Path(custom)
     explicit = os.environ.get("HF_HUB_CACHE")
     if explicit:
         return Path(explicit)
@@ -187,7 +190,7 @@ def _dir_size_mb(path: Path) -> float:
     return round(total / 1_000_000, 1)
 
 
-def whisper_cache_info(source: str) -> dict:
+def whisper_cache_info(source: str, cache_dir: str = "") -> dict:
     try:
         model_arg = parse_whisper_source(source)
     except ValueError:
@@ -198,16 +201,17 @@ def whisper_cache_info(source: str) -> dict:
     repo_id = whisper_repo_id(model_arg)
     if "/" not in repo_id:
         return {"installed": False, "path": "", "disk_mb": 0.0}
+    hub_dir = _hf_hub_cache_dir(cache_dir)
     snap_path: Path | None = None
     try:
         import faster_whisper.utils as fw_utils
-        resolved = Path(fw_utils.download_model(model_arg, local_files_only=True))
+        resolved = Path(fw_utils.download_model(model_arg, local_files_only=True, cache_dir=str(hub_dir) if cache_dir.strip() else None))
         if (resolved / "model.bin").is_file():
             snap_path = resolved
     except Exception:
         pass
     if snap_path is None:
-        snapshots = _hf_hub_cache_dir() / f"models--{repo_id.replace('/', '--')}" / "snapshots"
+        snapshots = hub_dir / f"models--{repo_id.replace('/', '--')}" / "snapshots"
         if snapshots.is_dir():
             for cand in sorted(snapshots.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
                 if (cand / "model.bin").is_file():
@@ -222,12 +226,12 @@ def _match_ct2_pattern(filename: str) -> bool:
     return filename in {"config.json", "preprocessor_config.json", "model.bin", "tokenizer.json"} or filename.startswith("vocabulary.")
 
 
-def inspect_hf_whisper_repo(source: str) -> dict:
+def inspect_hf_whisper_repo(source: str, cache_dir: str = "") -> dict:
     """Validate a HuggingFace repo ID/URL for CTranslate2 faster-whisper compatibility."""
     model_arg = parse_whisper_source(source)
     repo_id = whisper_repo_id(model_arg)
     suggested = _PYTORCH_TO_CT2_LOWER.get(repo_id.lower(), "")
-    cache = whisper_cache_info(model_arg)
+    cache = whisper_cache_info(model_arg, cache_dir)
     if Path(model_arg).is_dir():
         return {
             "source": model_arg, "repo_id": repo_id, "url": "", "compatible": True,
@@ -287,7 +291,7 @@ def whisper_preset_for(source: str) -> str:
     return "custom"
 
 
-def whisper_models_status(current_model: str) -> dict:
+def whisper_models_status(current_model: str, cache_dir: str = "") -> dict:
     try:
         active_source = parse_whisper_source(current_model or "small")
     except ValueError:
@@ -296,13 +300,15 @@ def whisper_models_status(current_model: str) -> dict:
     presets = []
     for key in ("low", "medium", "best"):
         item = WHISPER_PRESETS[key]
-        cache = whisper_cache_info(item["model"])
+        cache = whisper_cache_info(item["model"], cache_dir)
         presets.append({**item, **cache, "active": tier == key})
     custom_source = active_source if tier == "custom" else ""
-    custom_info = whisper_cache_info(custom_source) if custom_source else {"installed": False, "path": "", "disk_mb": 0.0}
+    custom_info = whisper_cache_info(custom_source, cache_dir) if custom_source else {"installed": False, "path": "", "disk_mb": 0.0}
     return {
         "current": active_source,
         "active_tier": tier,
+        "cache_dir": (cache_dir or "").strip(),
+        "effective_cache_dir": str(_hf_hub_cache_dir(cache_dir)),
         "custom_source": custom_source,
         "custom_info": custom_info,
         "presets": presets,
@@ -310,7 +316,7 @@ def whisper_models_status(current_model: str) -> dict:
     }
 
 
-def download_whisper_model(source: str, on_progress: Progress | None = None, cancel=None) -> dict:
+def download_whisper_model(source: str, on_progress: Progress | None = None, cancel=None, *, cache_dir: str = "") -> dict:
     """Download a CTranslate2 Whisper model from HuggingFace Hub with cancellation and byte progress."""
     def check_cancel():
         if cancel is not None and cancel.is_set():
@@ -320,7 +326,7 @@ def download_whisper_model(source: str, on_progress: Progress | None = None, can
     model_arg = parse_whisper_source(source)
     repo_id = whisper_repo_id(model_arg)
     if Path(model_arg).is_dir():
-        return {"model": model_arg, "repo_id": repo_id, **whisper_cache_info(model_arg)}
+        return {"model": model_arg, "repo_id": repo_id, **whisper_cache_info(model_arg, cache_dir)}
 
     while not _whisper_dl_lock.acquire(timeout=0.1):
         check_cancel()
@@ -328,11 +334,11 @@ def download_whisper_model(source: str, on_progress: Progress | None = None, can
         check_cancel()
         if on_progress:
             on_progress(0.02, f"Memeriksa {repo_id}...")
-        info = inspect_hf_whisper_repo(model_arg)
+        info = inspect_hf_whisper_repo(model_arg, cache_dir)
         if info["error"] and not info["compatible"]:
             raise ValueError(info["error"])
         check_cancel()
-        cache = whisper_cache_info(model_arg)
+        cache = whisper_cache_info(model_arg, cache_dir)
         if cache["installed"]:
             if on_progress:
                 on_progress(1.0, f"{repo_id} sudah terpasang")
@@ -344,6 +350,9 @@ def download_whisper_model(source: str, on_progress: Progress | None = None, can
         except ImportError as error:
             raise RuntimeError("faster-whisper belum terpasang. Jalankan: pip install -r requirements.txt") from error
 
+        custom_dir = (cache_dir or "").strip()
+        if custom_dir:
+            Path(custom_dir).mkdir(parents=True, exist_ok=True)
         total_bytes = max(1, int((info.get("size_mb") or 500) * 1_000_000))
         state = {"done": 0}
         state_lock = threading.Lock()
@@ -371,15 +380,17 @@ def download_whisper_model(source: str, on_progress: Progress | None = None, can
 
         if on_progress:
             on_progress(0.03, f"Mengunduh {repo_id}...")
-        resolved = huggingface_hub.snapshot_download(
-            repo_id,
-            allow_patterns=_ALLOW_PATTERNS,
-            tqdm_class=_ProgressTqdm,
-        )
+        dl_kwargs: dict = {
+            "allow_patterns": _ALLOW_PATTERNS,
+            "tqdm_class": _ProgressTqdm,
+        }
+        if custom_dir:
+            dl_kwargs["cache_dir"] = custom_dir
+        resolved = huggingface_hub.snapshot_download(repo_id, **dl_kwargs)
         check_cancel()
         if not (Path(resolved) / "model.bin").is_file():
             raise ValueError(f"Unduhan {repo_id} tidak lengkap: file model.bin tidak ditemukan.")
-        final_cache = whisper_cache_info(model_arg)
+        final_cache = whisper_cache_info(model_arg, cache_dir)
         if on_progress:
             on_progress(1.0, f"{repo_id} siap digunakan")
         return {"model": model_arg, "repo_id": repo_id, **final_cache}
@@ -387,12 +398,12 @@ def download_whisper_model(source: str, on_progress: Progress | None = None, can
         _whisper_dl_lock.release()
 
 
-def delete_whisper_cache(source: str) -> dict:
+def delete_whisper_cache(source: str, cache_dir: str = "") -> dict:
     model_arg = parse_whisper_source(source)
     repo_id = whisper_repo_id(model_arg)
     if "/" not in repo_id:
         raise ValueError("Hanya cache model HuggingFace yang bisa dihapus.")
-    cache_root = _hf_hub_cache_dir().resolve()
+    cache_root = _hf_hub_cache_dir(cache_dir).resolve()
     target = (cache_root / f"models--{repo_id.replace('/', '--')}").resolve()
     if not target.is_relative_to(cache_root):
         raise ValueError("Lokasi cache tidak valid.")
@@ -533,7 +544,7 @@ def transcribe(
     compute_type: str = "int8",
     on_progress: Progress | None = None,
     cancel=None,
-    *, start: float = 0, end: float | None = None,
+    *, start: float = 0, end: float | None = None, cache_dir: str | None = None,
 ) -> dict:
     if cancel is not None and cancel.is_set():
         raise Cancelled("transcription cancelled")
@@ -568,7 +579,8 @@ def transcribe(
         else:
             temp_wav = _extract_speech_wav(video, cancel)
             audio_input = str(temp_wav) if temp_wav is not None else str(video)
-        model = WhisperModel(model_source, device=device, compute_type=compute_type)
+        download_root = (cache_dir or "").strip() or None
+        model = WhisperModel(model_source, device=device, compute_type=compute_type, download_root=download_root)
         transcribe_kwargs: dict = {
             "word_timestamps": True,
             "vad_filter": True,
