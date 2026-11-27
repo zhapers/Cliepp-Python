@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from . import __version__, background, captions, face, fetch, gpu, pipeline, project, reframe, updater
 from . import export as export_settings
+from . import transcribe as transcribe_mod
 from .config import (APP_DIR, PROVIDERS, SHORTCUTS, Settings, default_clip_crop, effective_branding, ffmpeg, load_branding,
                      load_keybindings, load_settings, save_env, validate_branding, validate_keybindings, merge_branding)
 from .llm import chat, on_model, typo_corrections, write_hook
@@ -123,7 +124,7 @@ def _consume(jobs):
                         job.result["added"] = result["added"]
                     elif job.kind == "typos":
                         job.result["corrections"] = result
-                    elif job.kind in {"template", "speakers", "update"}:
+                    elif job.kind in {"template", "speakers", "update", "model"} and isinstance(result, dict):
                         job.result.update(result)
                     elif isinstance(result, list):
                         job.result["count"] = len(result)
@@ -1483,6 +1484,78 @@ def download_model(model_id: str):
         raise HTTPException(404, "unknown model")
     return _submit("model", None, lambda j: background.download(model_id, j.cancel,
         lambda f: _event(j, {"stage": "download", "message": f"Downloading {model_id}", "progress": f})))
+
+
+class WhisperSourceInput(BaseModel):
+    source: str = Field(..., min_length=1, max_length=300)
+
+
+class WhisperDownloadInput(WhisperSourceInput):
+    activate: bool = True
+
+
+@app.get("/api/whisper/models")
+def whisper_models():
+    return transcribe_mod.whisper_models_status(load_settings().whisper_model)
+
+
+@app.post("/api/whisper/inspect")
+def whisper_inspect(body: WhisperSourceInput):
+    try:
+        return transcribe_mod.inspect_hf_whisper_repo(body.source)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@app.post("/api/whisper/select")
+def whisper_select(body: WhisperSourceInput):
+    try:
+        model_arg = transcribe_mod.parse_whisper_source(body.source)
+        repo_id = transcribe_mod.whisper_repo_id(model_arg)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    suggested = transcribe_mod._PYTORCH_TO_CT2_LOWER.get(repo_id.lower(), "")
+    if suggested:
+        raise HTTPException(
+            400,
+            f"Repo '{repo_id}' memakai format PyTorch (bukan CTranslate2 model.bin). Gunakan: {suggested}",
+        )
+    save_env({"WHISPER_MODEL": model_arg})
+    return {"config": config(), "whisper": transcribe_mod.whisper_models_status(model_arg)}
+
+
+@app.post("/api/whisper/download")
+def whisper_download(body: WhisperDownloadInput):
+    try:
+        model_arg = transcribe_mod.parse_whisper_source(body.source)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+    def work(job):
+        result = transcribe_mod.download_whisper_model(
+            model_arg,
+            on_progress=lambda f, m: _event(job, {"stage": "download", "message": m, "progress": f}),
+            cancel=job.cancel,
+        )
+        if body.activate:
+            save_env({"WHISPER_MODEL": result["model"]})
+        return result
+
+    return _submit("model", None, work)
+
+
+@app.post("/api/whisper/delete")
+def whisper_delete(body: WhisperSourceInput):
+    try:
+        model_arg = transcribe_mod.parse_whisper_source(body.source)
+        res = transcribe_mod.delete_whisper_cache(model_arg)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    current = load_settings().whisper_model
+    if current == model_arg and current != "small":
+        save_env({"WHISPER_MODEL": "small"})
+        current = "small"
+    return {**res, "config": config(), "whisper": transcribe_mod.whisper_models_status(current)}
 
 
 async def _preview_work(request, work):
