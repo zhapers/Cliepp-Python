@@ -867,15 +867,27 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   const span = (node, a, b) => { node.style.left = pctAt(a) + "%"; node.style.width = Math.max(0, pctAt(b) - pctAt(a)) + "%"; };
   const tlPx = () => tl.vw * tl.zoom;
   const pps = () => tlPx() / (tl.we - tl.ws);
+  const rulerLabel = (t, step) => {
+    const a = Math.round(Math.abs(t) * 100) / 100, m = Math.floor(a / 60), s = a - m * 60;
+    return (t < 0 ? "-" : "") + m + ":" + (step >= 1 ? String(Math.floor(s + 1e-6)).padStart(2, "0") : s.toFixed(2).padStart(5, "0"));
+  };
   const drawRuler = () => {
-    const kfs = [...els.timeline.querySelectorAll(".kf")];
-    const step = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => s * pps() >= 64) || 600;
+    const kfs = [...els.timeline.querySelectorAll(".kf")], px = pps();
+    if (!(px > 0)) return;
+    const step = [1 / 30, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600].find((s) => s * px >= 90) || 3600;
     const ticks = [];
-    for (let t = Math.ceil((tl.ws - clip.start) / step) * step; clip.start + t <= tl.we; t += step) {
-      const node = el("span", { class: "tl-tick", text: (t < 0 ? "-" : "") + clock(Math.abs(t), step < 1) });
+    // Round to whole steps from the clip start so float drift never skips or doubles a label.
+    for (let n = Math.ceil((tl.ws - clip.start) / step - 1e-6); clip.start + n * step <= tl.we + 1e-6; n++) {
+      const t = n * step;
+      const node = el("span", { class: "tl-tick", text: rulerLabel(t, step) });
       node.style.left = pctAt(clip.start + t) + "%";
       ticks.push(node);
     }
+    // Minor ticks: one repeating background tile per subdivision, aligned to the clip start.
+    const minor = (step * px) / (step * px >= 150 ? 10 : 5);
+    const off = (((clip.start - tl.ws) * px) % minor + minor) % minor;
+    els.timeline.style.backgroundSize = minor + "px 5px";
+    els.timeline.style.backgroundPosition = off + "px 100%";
     els.timeline.replaceChildren(...ticks, ...kfs);
   };
   // filmstrip: one sprite of n frames over [ss, se]; each slot shows its frame centred at track height.
@@ -944,8 +956,11 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   const mediaLater = debouncer(700);
   // Media endpoints read the saved clip, so wait for the trim PATCH first.
   const reloadMedia = () => mediaLater.call("m", async () => { await save.flush(); if (ctx.alive) loadMedia(); });
-  // caption line blocks (one per chunk, the same grouping as the preview)
+  // caption line blocks (one per chunk, the same grouping as the preview). tlSel keys a block by its first word id.
   let blocks = [];
+  const tlSel = new Set();
+  const markSel = () => els.ttext.querySelectorAll(".tl-blk").forEach((node) => node.classList.toggle("sel", tlSel.has((blocks[node.dataset.b] || { ids: [] }).ids[0])));
+  const setSel = (keys, add = false) => { if (!add) tlSel.clear(); for (const k of keys) tlSel.add(k); markSel(); };
   const drawBlocks = () => {
     blocks = [];
     let prev = null;
@@ -956,7 +971,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       blocks.push({ s: c[0].s, e: Math.max(c[0].s + 0.05, c[c.length - 1].e), ids: c.map((w) => w.i), text: c.map((w) => w.w).join(" ") });
     }
     els.ttext.replaceChildren(...blocks.map((b, k) => {
-      const node = el("div", { class: "tl-blk", "data-b": k, title: b.text + " (double-click to edit)" },
+      const node = el("div", { class: "tl-blk" + (tlSel.has(b.ids[0]) ? " sel" : ""), "data-b": k, title: b.text + " (double-click to edit)" },
         el("i", { class: "tl-e", "data-edge": "l" }), el("span", { text: b.text }), el("i", { class: "tl-e", "data-edge": "r" }));
       span(node, clip.start + b.s, clip.start + b.e);
       return node;
@@ -1074,6 +1089,45 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   let tdrag = null;
   const tAt = (clientX) => tl.ws + ((clientX - els.tlinner.getBoundingClientRect().left) / tlPx()) * (tl.we - tl.ws);
   const r3t = (v) => Math.round(v * 1000) / 1000;
+  const phTime = el("span", { class: "tl-ph-t" });
+  els.tlph.append(phTime);
+  const band = el("div", { class: "tl-band", hidden: true });
+  els.tlinner.append(band);
+  // Seek drag: playhead follows the pointer at once; the video seek is rAF-throttled (fastSeek while dragging, exact on release).
+  const seekMove = (d) => {
+    d.t = Math.max(0, Math.min(len(), tAt(d.cx) - clip.start));
+    els.tlph.style.left = pctAt(clip.start + d.t) + "%";
+    phTime.textContent = clock(d.t, true);
+    if (!d.raf) d.raf = requestAnimationFrame(() => {
+      d.raf = 0;
+      if (tdrag !== d) return;
+      const at = clip.start + d.t;
+      if (video.fastSeek) video.fastSeek(at); else video.currentTime = at;
+    });
+  };
+  // Edge auto-scroll (40px zones): 1 + 23 * depth^2 px per 16ms frame, playhead re-placed from the same pointer x.
+  const edgeScroll = (d) => {
+    const sc = els.tlscroll, box = sc.getBoundingClientRect();
+    const depth = Math.max(0, Math.min(1, (box.left + 40 - d.cx) / 40)) || -Math.max(0, Math.min(1, (d.cx - box.right + 40) / 40));
+    if (!depth || d.scroll) return;
+    d.scroll = requestAnimationFrame(() => {
+      d.scroll = 0;
+      if (tdrag !== d) return;
+      const before = sc.scrollLeft;
+      sc.scrollLeft -= Math.sign(depth) * (1 + 23 * depth * depth);
+      if (sc.scrollLeft === before) return;
+      seekMove(d);
+      edgeScroll(d);
+    });
+  };
+  const bandHits = (d, x1, y1) => {
+    const box = els.tlinner.getBoundingClientRect(), lane = els.ttext.getBoundingClientRect();
+    const l = Math.min(d.x0, x1), rr = Math.max(d.x0, x1), t = Math.min(d.y0, y1), b = Math.max(d.y0, y1);
+    Object.assign(band.style, { left: l - box.left + "px", top: t - box.top + "px", width: rr - l + "px", height: b - t + "px" });
+    if (b < lane.top || t > lane.bottom) return [];
+    const a = tAt(l) - clip.start, z = tAt(rr) - clip.start;
+    return blocks.filter((bk) => bk.s < z && bk.e > a).map((bk) => bk.ids[0]);
+  };
   ctx.on(els.tlinner, "pointerdown", (event) => {
     if (event.button !== 0 || event.target.closest(".kf")) return;
     const trim = event.target.closest(".tl-trim");
@@ -1086,24 +1140,39 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       d = { kind: "hook", dur: Math.min(len(), hookStyle().duration) };
     } else if (blk && blk.dataset.b) {
       const k = Number(blk.dataset.b), b = blocks[k];
+      if (event.shiftKey || event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        const key = b.ids[0];
+        if (tlSel.has(key)) tlSel.delete(key); else tlSel.add(key);
+        markSel();
+        return;
+      }
       d = { kind: "blk", k, node: blk, edge, s: b.s, e: b.e, lo: k ? blocks[k - 1].e : 0, hi: k + 1 < blocks.length ? blocks[k + 1].s : len() };
     } else if (event.target.closest(".tl-ruler, .tl-ph, .tl-video")) d = { kind: "seek" };
+    else if (event.target.closest(".tl-track") && !blk) d = { kind: "band", y0: event.clientY, base: event.shiftKey ? [...tlSel] : [] };
     if (!d) return;
     event.preventDefault();
     if (!video.paused) video.pause();
     els.tlinner.setPointerCapture(event.pointerId);
-    d.x0 = event.clientX;
+    d.x0 = d.cx = event.clientX;
     d.moved = false;
     tdrag = d;
-    if (d.kind === "seek") { stopAt = null; seekTo(tAt(event.clientX) - clip.start); }
+    if (d.kind === "seek") { stopAt = null; els.tlph.classList.add("drag"); seekMove(d); }
   });
   ctx.on(els.tlinner, "pointermove", (event) => {
     const d = tdrag;
     if (!d) return;
     const dt = (event.clientX - d.x0) / pps();
+    if (d.kind === "band") {
+      if (!d.moved && Math.hypot(event.clientX - d.x0, event.clientY - d.y0) <= 4) return;
+      d.moved = true;
+      band.hidden = false;
+      setSel([...d.base, ...bandHits(d, event.clientX, event.clientY)]);
+      return;
+    }
+    if (d.kind === "seek") { d.moved = true; d.cx = event.clientX; seekMove(d); edgeScroll(d); return; }
     if (!d.moved && Math.abs(event.clientX - d.x0) < 2) return;
     d.moved = true;
-    if (d.kind === "seek") { seekTo(tAt(event.clientX) - clip.start); return; }
     if (d.kind === "trim") {
       if (d.edge === "l") d.na = Math.max(tl.ws, Math.min(clip.end - 1, clip.start + dt)), d.nb = clip.end;
       else d.na = clip.start, d.nb = Math.min(tl.we, Math.max(clip.start + 1, clip.end + dt));
@@ -1140,6 +1209,19 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     const d = tdrag;
     if (!d) return;
     tdrag = null;
+    if (d.kind === "seek") {
+      cancelAnimationFrame(d.raf);
+      cancelAnimationFrame(d.scroll);
+      els.tlph.classList.remove("drag");
+      if (d.t !== undefined) video.currentTime = clip.start + d.t;
+      return;
+    }
+    if (d.kind === "band") {
+      band.hidden = true;
+      // A click on empty lane: seek there and drop the selection.
+      if (!d.moved) { setSel(d.base); if (!d.base.length) { stopAt = null; seekTo(tAt(d.x0) - clip.start); } }
+      return;
+    }
     if (!d.moved) {
       // Click on a block: jump to it. Second click within 400ms edits it (pointer capture retargets native dblclick).
       if (d.kind === "blk") {
@@ -1187,6 +1269,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     seekTo(Number.isFinite(step) ? rel() + step * (event.shiftKey ? 5 : 1) : step < 0 ? 0 : len());
   });
   const last = { ph: "", time: "", cx: "" };
+  let fsOn = false, fsSeeking = false;
   const paint = () => {
     if (!frameW) return;
     const t = rel();
@@ -1195,7 +1278,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     const index = findEvent(t);
     if (index !== shownEvent) { shownEvent = index; drawCaption(index); markWord(t); }
     const ph = pctAt(clip.start + t).toFixed(3);
-    if (ph !== last.ph) {
+    if (ph !== last.ph && !(tdrag && tdrag.kind === "seek")) {
       last.ph = ph;
       els.tlph.style.left = ph + "%";
       els.timeline.setAttribute("aria-valuenow", t.toFixed(1));
@@ -1206,7 +1289,8 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       }
     }
     const time = clock(t, true) + " / " + clock(len(), true);
-    if (time !== last.time) { last.time = time; els.time.textContent = time; }
+    if (time !== last.time) { last.time = time; els.time.textContent = time; els.fstime.textContent = time; }
+    if (fsOn && !fsSeeking) { els.fsseek.max = len().toFixed(2); els.fsseek.value = t.toFixed(2); }
     if (!dragging) {
       const x = cropAt(clip.crop.keyframes, t);
       const cx = x.toFixed(3);
@@ -1229,11 +1313,17 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   ctx.on(video, "play", () => {
     els.play.innerHTML = icon("pause-fill") + "Pause";
     els.play.setAttribute("aria-label", "Pause");
+    els.fsplay.innerHTML = icon("pause-fill");
+    els.fsplay.setAttribute("aria-label", "Pause");
+    fsWake();
     if (!raf) raf = requestAnimationFrame(loop);
   });
   ctx.on(video, "pause", () => {
     els.play.innerHTML = icon("play-fill") + "Play";
     els.play.setAttribute("aria-label", "Play");
+    els.fsplay.innerHTML = icon("play-fill");
+    els.fsplay.setAttribute("aria-label", "Play");
+    fsWake();
     stopLoop();
     if (hasVfc) stopVfc();
     paint();
@@ -1267,8 +1357,26 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     else if (els.screen.requestFullscreen) els.screen.requestFullscreen().catch((error) => say(els.msg, false, "Fullscreen not available: " + error.message));
   };
   ctx.on(els.fs, "click", toggleFs);
+  // Fullscreen bar: shown on mouse move, hidden (with the cursor) after 2.5s idle while playing.
+  let fsTimer = 0;
+  const fsWake = () => {
+    clearTimeout(fsTimer);
+    els.screen.classList.remove("idle");
+    if (fsOn && !video.paused) fsTimer = setTimeout(() => { if (!video.paused && !els.fsbar.matches(":hover, :focus-within")) els.screen.classList.add("idle"); }, 2500);
+  };
+  ctx.defer(() => clearTimeout(fsTimer));
+  ctx.on(els.screen, "pointermove", fsWake);
+  ctx.on(els.fsplay, "click", toggle);
+  ctx.on(els.fsback, "click", () => { stopAt = null; seekTo(rel() - 5); });
+  ctx.on(els.fsfwd, "click", () => { stopAt = null; seekTo(rel() + 5); });
+  ctx.on(els.fsexit, "click", toggleFs);
+  ctx.on(els.fsseek, "input", () => { fsSeeking = true; stopAt = null; seekTo(Number(els.fsseek.value)); });
+  ctx.on(els.fsseek, "change", () => { fsSeeking = false; });
   ctx.on(document, "fullscreenchange", () => {
     const on = document.fullscreenElement === els.screen;
+    fsOn = on;
+    fsWake();
+    paint();
     els.fs.innerHTML = icon(on ? "fullscreen-exit" : "fullscreen");
     els.fs.setAttribute("aria-label", on ? "Exit fullscreen" : "Fullscreen");
     els.fs.title = on ? "Exit fullscreen (F or Esc)" : "Fullscreen (F)";
@@ -1276,6 +1384,18 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   ctx.defer(() => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); });
   ctx.on(document, "keydown", (event) => {
     if (event.target.closest("input, textarea, select, [contenteditable], dialog")) return;
+    if (event.key === "Escape") { if (tlSel.size) setSel([]); clearPick(); return; }
+    if ((event.key === "a" || event.key === "A") && (event.ctrlKey || event.metaKey) && !event.altKey) { event.preventDefault(); setSel(blocks.map((b) => b.ids[0])); return; }
+    if ((event.key === "Delete" || event.key === "Backspace") && tlSel.size) {
+      event.preventDefault();
+      const ids = new Set(blocks.filter((b) => tlSel.has(b.ids[0])).flatMap((b) => b.ids));
+      clip.words[langKey()] = ensureManual().filter((w) => !ids.has(w.i));
+      if (ids.has(wordSel)) wordSel = null;
+      tlSel.clear();
+      saveWords();
+      wordsChanged();
+      return;
+    }
     if ((event.key === "f" || event.key === "F") && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); toggleFs(); return; }
     if (event.key === "," || event.key === ".") { event.preventDefault(); frameStep(event.key === "," ? -1 / 30 : 1 / 30); return; }
     if (event.key === "Home" || event.key === "End") {
@@ -2312,6 +2432,15 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   });
   // Pointer on the frame: caption body = move (style.x / position), caption corner = resize (style.size), else crop pan.
   const capRange = (v) => Math.max(0.05, Math.min(0.95, Math.round(v * 1000) / 1000));
+  // Deselect: a click on nothing (or Esc) hides pane boxes' handles until a box is clicked or focused again.
+  const pickers = [els.ldst, els.spick, els.fpick, els.lpick];
+  const clearPick = () => {
+    pickers.forEach((node) => node.classList.add("nosel"));
+    if (document.activeElement && document.activeElement.closest(".lay-dst, .sp-pick")) document.activeElement.blur();
+  };
+  ctx.on(r, "focusin", (event) => { const box = event.target.closest(".sp-rect"); if (box) box.parentNode.classList.remove("nosel"); });
+  const missPick = (event) => { if (event.button === 0 && !event.shiftKey && !event.target.closest(".sp-rect, .cap, .hook, .wm, .wm-box, .fs-bar")) clearPick(); };
+  for (const node of [els.screen, els.spick, els.fpick, els.lpick]) ctx.on(node, "pointerdown", missPick);
   ctx.on(els.frame, "pointerdown", (event) => {
     if (event.button !== 0) return;
     if (event.target.closest(".hook")) {
