@@ -21,7 +21,7 @@ from .llm import matches_range, requested_ranges, suggest_clips, translate_trans
 from .media import Cancelled, probe
 from .posts import compose_description
 from .reframe import FORMATS, render_clip
-from .transcribe import load_transcript, transcribe, transcribe_range, trim_process_memory
+from .transcribe import load_transcript, parse_whisper_source, transcribe, transcribe_range, trim_process_memory
 
 Event = dict
 Emit = Callable[[Event], None]
@@ -135,7 +135,8 @@ def analyze(pid, settings, on_event=None, cancel=None, retranscribe=False) -> di
         info = probe(video)
         cache = _transcript_path(data)
         transcript = load_transcript(cache) if cache.exists() and not retranscribe else None
-        if transcript is not None and transcript.get("model") not in {settings.whisper_model, "srt"}:
+        wanted_model = parse_whisper_source(settings.whisper_model)
+        if transcript is not None and transcript.get("model") not in {wanted_model, settings.whisper_model, "srt"}:
             transcript = None
         new_transcript = transcript is None
         if transcript is None:
@@ -443,7 +444,8 @@ def run(
     transcript = None
     if cache.exists() and not retranscribe:
         transcript = load_transcript(cache)
-        if transcript_path is None and transcript.get("model") != settings.whisper_model:
+        wanted_model = parse_whisper_source(settings.whisper_model)
+        if transcript_path is None and transcript.get("model") not in {wanted_model, settings.whisper_model}:
             transcript = None
     if transcript is not None:
         emit({"stage": "transcribe", "message": f"reusing {cache.name}", "progress": 0.4})
