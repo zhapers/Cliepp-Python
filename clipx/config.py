@@ -371,6 +371,7 @@ class Settings:
     output_dir: str = ""
 
     def clamp(self) -> None:
+        self.whisper_model = (self.whisper_model or "").strip() or "small"
         self.fallback_models = list(dict.fromkeys(model.strip() for model in self.fallback_models
             if isinstance(model, str) and model.strip() and model.strip() != self.model))[:10]
         if self.fallback_mode not in {"manual", "auto"}:
