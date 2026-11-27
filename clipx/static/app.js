@@ -3,16 +3,51 @@
 
 const ROUTES = [
   [/^#\/new$/, "new", "t-new", () => ({})],
-  [/^#\/history$/, "history", "t-history", () => ({})],
-  [/^#\/models$/, "models", "t-models", () => ({})],
-  [/^#\/p\/([a-z0-9]{6,16})$/, "project", "t-project", (m) => ({ pid: m[1] })],
-  [/^#\/p\/([a-z0-9]{6,16})\/edit\/([a-z0-9]{6,16})$/, "editor", "t-editor", (m) => ({ pid: m[1], cid: m[2] })],
+  [/^#\/history$/, "new", "t-new", () => ({})],
+  [/^#\/brand$/, "brand", "t-brand", () => ({})],
+  [/^#\/gallery$/, "gallery", "t-gallery", () => ({})],
+  [/^#\/p\/([a-z0-9]{6,16})$/, "studio", "t-studio", (m) => ({ pid: m[1] })],
+  [/^#\/p\/([a-z0-9]{6,16})\/edit\/([a-z0-9]{6,16})$/, "studio", "t-studio", (m) => ({ pid: m[1], cid: m[2] })],
 ];
-const NAV = { new: "new", history: "history", project: "history", editor: "history", models: "models" };
+const NAV = { new: "new", history: "new", gallery: "gallery", studio: "new", brand: "brand" };
 
 let current = null;
 let routeSeq = 0;
 let settling = Promise.resolve();
+let settings = null, settingsReturn = "#/new";
+
+function syncNav(activeNav) {
+  document.querySelectorAll("[data-nav]").forEach((link) => {
+    if (link.dataset.nav === activeNav) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+}
+
+function closeSettings() {
+  if (!settings) return;
+  const { view, ctx, focus } = settings;
+  settings = null;
+  ctx.dispose();
+  view.els.key.value = "";
+  view.root.close();
+  view.root.remove();
+  syncNav(NAV[current?.name] || "");
+  if (focus?.isConnected) focus.focus({ preventScroll: true });
+}
+
+function openSettings() {
+  if (settings) return;
+  settingsReturn = current?.hash || "#/new";
+  const view = template("t-models"), ctx = context();
+  settings = { view, ctx, focus: document.activeElement };
+  syncNav("models");
+  document.body.append(view.root);
+  const close = () => { location.hash = settingsReturn; };
+  ctx.on(view.els.settingsClose, "click", close);
+  dismissDialog(ctx, view.root, close);
+  view.root.showModal();
+  Promise.resolve(VIEWS.models(view, ctx)).catch((error) => { if (ctx.alive) toast(error.message); });
+}
 
 function unmount() {
   if (!current) return Promise.resolve();
@@ -28,35 +63,64 @@ function unmount() {
 async function route() {
   const seq = ++routeSeq;
   const hash = location.hash || "#/new";
+  if (hash === "#/models") {
+    if (!current) { history.replaceState(null, "", "#/new"); await route(); history.replaceState(null, "", hash); }
+    openSettings();
+    return;
+  }
+  settingsReturn = hash;
+  closeSettings();
   let match = null;
   for (const [pattern, name, tpl, params] of ROUTES) {
     const found = hash.match(pattern);
     if (found) { match = { name, tpl, params: params(found) }; break; }
   }
   if (!match) { location.replace("#/new"); return; }
+  if (current?.hash === hash) return;
+  if (match.name === "studio" && current?.name === "studio" && current.params.pid === match.params.pid) {
+    await current.view.openClip?.(match.params.cid);
+    history.replaceState(null, "", current.hash);
+    return;
+  }
+  if (current?.beforeLeave && !await current.beforeLeave()) { history.replaceState(null, "", current.hash); return; }
   // Wait for the old view's pending saves so the next view loads fresh data.
   settling = Promise.all([settling, unmount()]);
   await settling;
   if (seq !== routeSeq) return;
   const view = template(match.tpl);
   const ctx = context();
-  current = { root: view.root, ctx };
+  current = { root: view.root, view, ctx, name: match.name, params: match.params, hash };
   $("#main").append(view.root);
   closeMenus();
-  document.querySelectorAll("[data-nav]").forEach((link) => {
-    if (link.dataset.nav === NAV[match.name]) link.setAttribute("aria-current", "page");
-    else link.removeAttribute("aria-current");
-  });
+  syncNav(NAV[match.name]);
   document.body.dataset.route = match.name;
-  const page = ({ new: "New project", history: "Projects", models: "Settings", project: "Project", editor: "Editor" })[match.name];
+  const page = ({ new: "Beranda", history: "Beranda", gallery: "Hasil Export", brand: "Brand Kit", studio: "Studio Klip" })[match.name];
   Header.set(page);
-  document.title = "Cliepp · " + page;
+  document.title = "Cliepp \u00b7 " + (window.tr ? window.tr(page) : page);
   Promise.resolve(VIEWS[match.name](view, ctx, match.params)).catch((error) => {
     if (error.name !== "AbortError" && ctx.alive) toast(error.message);
   });
+  current.beforeLeave = () => view.beforeLeave ? view.beforeLeave() : true;
 }
 
 window.addEventListener("hashchange", route);
+
+// Capture before inline editors stop bubbling. Save also commits fields that save on change/blur.
+document.addEventListener("keydown", (event) => {
+  if (settings && matches(event, "save")) { event.preventDefault(); settings.view.els.save.click(); return; }
+  if (event.target.closest("[data-keyboard]")) { if (matches(event, "save")) event.preventDefault(); return; }
+  if (!matches(event, "save")) return;
+  event.preventDefault();
+  if (!Header.cmds.save) return;
+  event.stopImmediatePropagation();
+  if (event.repeat) return;
+  const focused = document.activeElement;
+  if (focused?.matches("input, textarea, [contenteditable]")) {
+    focused.blur();
+    if (focused.isConnected) focused.focus({ preventScroll: true });
+  }
+  Promise.resolve(Header.cmds.save()).catch((error) => toast(error.message));
+}, { capture: true });
 
 // Top bar menus: one set of listeners for the app's lifetime; commands come from Header.cmds of the mounted view.
 const topbar = $(".topbar");
@@ -121,7 +185,7 @@ window.addEventListener("pywebviewready", () => {
   document.body.classList.add("frameless");
   ctl.hidden = false;
   ctl.addEventListener("click", (event) => { const b = event.target.closest("[data-win]"); if (b) win(b.dataset.win).then(() => setTimeout(sync, 150)); });
-  const bare = (t) => !t.closest("a, button, input, select, textarea, .menu, [role=menuitem], .chip-model, .tb-acts, .tb-title .ibtn");
+  const bare = (t) => !t.closest("a, button, input, select, textarea, summary, .studio-project-tools, .menu, [role=menuitem], .chip-model, .tb-acts, .tb-title .ibtn");
   let lastDown = 0;
   topbar.addEventListener("mousedown", (event) => {
     if (event.button !== 0 || !bare(event.target)) return;
@@ -140,9 +204,57 @@ window.addEventListener("pywebviewready", () => {
   window.addEventListener("resize", sync);
   sync();
 });
+const updChip = $("#update-chip");
+window.syncUpdateBadge = (info) => {
+  if (!updChip || !info) return;
+  const show = Boolean(info.staged || info.available);
+  updChip.hidden = !show;
+  if (!show) return;
+  const ver = info.staged_version || info.latest_version || "";
+  updChip.classList.toggle("ready", Boolean(info.staged));
+  const raw = info.staged ? "Restart v" + ver : "Update v" + ver;
+  updChip.textContent = typeof window.tr === "function" ? window.tr(raw) : raw;
+  updChip.title = info.staged ? "Pembaruan siap dipasang. Klik untuk restart & terapkan." : "Versi baru tersedia. Klik untuk melihat detail.";
+};
+if (updChip) updChip.addEventListener("click", () => {
+  sessionStorage.setItem("clipx.settingsTab", "update");
+  if (settings) {
+    settings.view.root.querySelector('[data-settings="update"]')?.click();
+  } else {
+    location.hash = "#/models";
+  }
+});
+
+let autoUpdateStarted = false;
+Jobs.on((job) => {
+  if (job.kind === "update" && job.status === "done") {
+    api("/api/updater").then((info) => {
+      window.syncUpdateBadge(info);
+      if (info.staged) toast("Pembaruan v" + info.staged_version + " siap! Klik Update di kanan atas untuk restart & pasang.");
+    }).catch(() => {});
+  }
+});
+
 configReady.then(() => {
-  if (!location.hash && !CONFIG.llm_ready) location.replace("#/models");
   route();
   // Pick up jobs that were already running (e.g. after a reload).
   api("/api/jobs?active=1").then((jobs) => jobs.forEach((job) => Jobs.add(job))).catch(() => {});
+  setTimeout(async () => {
+    try {
+      const cur = await api("/api/updater");
+      window.syncUpdateBadge(cur);
+      if (!cur.prefs?.check_on_startup) return;
+      const checked = await api("/api/updater/check", { method: "POST" });
+      window.syncUpdateBadge(checked);
+      if (checked.available && !checked.staged) {
+        if (checked.prefs?.auto_update && !autoUpdateStarted) {
+          autoUpdateStarted = true;
+          toast("Mengunduh pembaruan v" + checked.latest_version + " secara otomatis...");
+          Jobs.run("/api/updater/install", {}).catch(() => {});
+        } else {
+          toast("Pembaruan Cliepp v" + checked.latest_version + " tersedia! Cek menu Pengaturan > Pembaruan.");
+        }
+      }
+    } catch {}
+  }, 900);
 });
