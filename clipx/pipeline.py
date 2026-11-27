@@ -144,7 +144,7 @@ def analyze(pid, settings, on_event=None, cancel=None, retranscribe=False) -> di
                 emit({"stage": "transcribe", "message": message, "progress": 0.03 + 0.67 * fraction})
             transcript = transcribe(video, cache, model_size=settings.whisper_model,
                 device=settings.whisper_device, compute_type=settings.whisper_compute,
-                on_progress=progress, cancel=cancel)
+                on_progress=progress, cancel=cancel, cache_dir=settings.whisper_dir or None)
         _check_cancel(cancel)
         emit({"stage": "plan", "message": f"asking {settings.model}", "progress": 0.72})
         clips = suggest_clips(transcript, info.duration, settings,
@@ -210,7 +210,8 @@ def fill_subtitles(pid, cid, lang, settings, on_event=None, cancel=None):
     transcript = load_transcript(_transcript_path(data))
     found = transcribe_range(Path(data["source"]["path"]), clip["start"], clip["end"],
         model_size=settings.whisper_model, device=settings.whisper_device, compute_type=settings.whisper_compute,
-        on_progress=lambda f, m: emit({"stage": "transcribe", "message": m, "progress": f * .95}), cancel=cancel)
+        on_progress=lambda f, m: emit({"stage": "transcribe", "message": m, "progress": f * .95}), cancel=cancel,
+        cache_dir=settings.whisper_dir or None)
     _check_cancel(cancel)
     added = 0
     def merge(current):
@@ -465,6 +466,7 @@ def run(
             device=settings.whisper_device,
             compute_type=settings.whisper_compute,
             on_progress=on_transcribe,
+            cache_dir=settings.whisper_dir or None,
         )
     words = flatten_words(transcript)
 
