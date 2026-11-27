@@ -2249,7 +2249,10 @@ VIEWS.models = async (root, ctx) => {
     const presets = whState.presets || [];
     const activeTier = whState.active_tier || "low";
     const curLabel = presets.find((p) => p.id === activeTier)?.title || "Custom";
-    els.whNow.textContent = "Aktif: " + curLabel + " (" + (whState.current || "small") + ")";
+    els.whNow.textContent = "Aktif: " + curLabel + " · " + (whState.current || "small");
+    els.whNow.title = whState.current || "small";
+    if (document.activeElement !== els.whDir) els.whDir.value = whState.cache_dir || "";
+    els.whDirEff.textContent = "Lokasi aktif: " + (whState.effective_cache_dir || "");
     els.whCards.querySelectorAll("[data-whisper-tier]").forEach((btn) => {
       const id = btn.dataset.whisperTier;
       btn.setAttribute("aria-pressed", String(id === whTier));
@@ -2274,14 +2277,47 @@ VIEWS.models = async (root, ctx) => {
     const isInstalled = whTier === "custom"
       ? Boolean((whInspected && whInspected.installed) || (customSame && whState.custom_info?.installed))
       : Boolean(preset?.installed);
+    const selectedSrc = whSelectedSource();
+    const alreadyActive = Boolean(isInstalled && ((preset && activeTier === whTier) || (whTier === "custom" && selectedSrc && selectedSrc === whState.current)));
     const busy = Boolean(whJob);
     els.whActivate.hidden = !isInstalled;
-    els.whActivate.disabled = busy;
+    els.whActivate.disabled = busy || alreadyActive;
+    els.whActivate.textContent = alreadyActive ? "Sedang Aktif" : "Aktifkan Model";
     els.whDownload.hidden = isInstalled;
     els.whDownload.disabled = busy;
     els.whDelete.hidden = !isInstalled;
     els.whDelete.disabled = busy;
+    els.whDirSave.disabled = els.whDirClear.disabled = els.whDirBrowse.disabled = busy;
   };
+  const saveWhDir = async (value) => {
+    els.whDirSave.disabled = true;
+    say(els.whDirMsg, null, "Menyimpan lokasi model...");
+    try {
+      const res = await ctx.api("/api/whisper/dir", { method: "POST", json: { whisper_dir: value } });
+      if (!ctx.alive) return;
+      if (res.config) setConfig(res.config);
+      whState = res.whisper;
+      els.whDir.value = whState.cache_dir || "";
+      drawWhisperInspect(null);
+      drawWhisper();
+      say(els.whDirMsg, true, whState.cache_dir ? "Folder simpan model diatur ke " + whState.cache_dir + "." : "Menggunakan folder cache bawaan.");
+    } catch (error) {
+      if (ctx.alive) say(els.whDirMsg, false, error.message);
+    } finally {
+      if (ctx.alive) drawWhisper();
+    }
+  };
+  ctx.on(els.whDirSave, "click", () => saveWhDir(els.whDir.value.trim()));
+  ctx.on(els.whDirClear, "click", () => { els.whDir.value = ""; saveWhDir(""); });
+  ctx.on(els.whDir, "keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); saveWhDir(els.whDir.value.trim()); } });
+  ctx.on(els.whDirBrowse, "click", async () => {
+    try {
+      const path = await pickPath(ctx, "folder");
+      if (path && ctx.alive) { els.whDir.value = path; saveWhDir(path); }
+    } catch (error) {
+      if (ctx.alive) say(els.whDirMsg, false, error.status === 404 ? "Dialog folder tidak tersedia. Ketik path folder lengkap." : error.message);
+    }
+  });
   const loadWhisper = async (syncTier = false) => {
     try {
       const data = await ctx.api("/api/whisper/models");
@@ -2351,7 +2387,7 @@ VIEWS.models = async (root, ctx) => {
     if (whJob) return;
     say(els.whMsg, null, "Memulai unduhan model Whisper... Progres tampil di tombol Jobs.");
     try {
-      const job = await Jobs.run("/api/whisper/download", { source: src, activate: true });
+      const job = await Jobs.run("/api/whisper/download", { source: src, activate: true, cache_dir: els.whDir.value.trim() });
       if (ctx.alive) { whJob = job.id; drawWhisper(); }
     } catch (error) {
       if (ctx.alive) say(els.whMsg, false, error.message);
