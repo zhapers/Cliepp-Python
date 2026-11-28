@@ -2341,6 +2341,7 @@ VIEWS.models = async (root, ctx) => {
       els.updNotes.hidden = true;
     }
     if (info.error) say(els.updStatus, false, info.error);
+    else if (info.last_apply_error) say(els.updStatus, false, info.last_apply_error);
     else if (info.staged) say(els.updStatus, true, "Pembaruan v" + info.staged_version + " siap diterapkan. Klik Restart Aplikasi.");
     else if (info.available) say(els.updStatus, true, "Versi baru v" + info.latest_version + " tersedia.");
     else if (info.prefs?.last_checked) say(els.updStatus, null, "Aplikasi sudah menggunakan versi terbaru.");
@@ -2355,7 +2356,17 @@ VIEWS.models = async (root, ctx) => {
   };
   ctx.on(els.updAuto, "change", async () => {
     await saveUpdaterPref({ auto_update: els.updAuto.checked });
-    if (ctx.alive && els.updAuto.checked && updInfo?.available && !updInfo?.staged && !updJob) {
+    if (!ctx.alive || !els.updAuto.checked) return;
+    if (!updInfo?.available && !updInfo?.staged) {
+      try {
+        say(els.updStatus, null, "Memeriksa rilis terbaru...");
+        const checked = await ctx.api("/api/updater/check", { method: "POST" });
+        if (ctx.alive) drawUpdater(checked);
+      } catch (error) {
+        if (ctx.alive) say(els.updStatus, false, error.message);
+      }
+    }
+    if (ctx.alive && updInfo?.available && !updInfo?.staged && !updJob) {
       els.updInstall.click();
     }
   });
