@@ -139,6 +139,10 @@ def command_doctor(args: argparse.Namespace) -> int:
             problems += 1
 
     settings = load_settings()
+    if sys.platform == "win32":
+        from .desktop import has_webview2_runtime
+        wv2 = "ok" if has_webview2_runtime() else "missing (install Microsoft Edge WebView2 Runtime)"
+        print(f"webview2 {wv2}")
     key_state = "set" if settings.api_key else "missing"
     print(f"llm      {settings.provider} | {settings.model or '(no model)'} | key {key_state}")
     print(f"         {settings.base_url}")
