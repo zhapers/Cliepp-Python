@@ -101,7 +101,8 @@ def layout_settings(value: dict | None = None) -> dict:
     result = {key: value.get(key, default) for key, default in defaults.items()}
     if not isinstance(result["template"], str) or not 1 <= len(result["template"]) <= 80:
         raise ValueError("layout template needs 1..80 characters")
-    for key, choices in (("bg", ("blur", "black", "color")), ("motion", ("none", "zoom_in", "zoom_out"))):
+    for key, choices in (("bg", ("blur", "blur_dark", "black", "color")),
+                         ("motion", ("none", "zoom_in", "zoom_out", "pan_left", "pan_right", "pulse"))):
         if result[key] not in choices:
             raise ValueError(f"invalid layout {key}")
     for key, limit in (("gap", 80), ("radius", 120), ("border", 20)):
@@ -334,9 +335,10 @@ def _layout_graph(layout: dict, size: tuple[int, int], source_size: tuple[int, i
     panes = layout["panes"]
     overlay_format = ":format=auto" if alpha else ""
     graph = f"[0:v]settb=AVTB,setpts=PTS-STARTPTS,split={len(panes) + 1}[bg]" + "".join(f"[s{i}]" for i in range(len(panes)))
-    if layout["bg"] == "blur":
+    if layout["bg"] in ("blur", "blur_dark"):
+        dark = ",eq=brightness=-0.22:saturation=1.1" if layout["bg"] == "blur_dark" else ""
         graph += (f";[bg]scale={even(w / 4)}:{even(h / 4)}:force_original_aspect_ratio=increase,"
-                  f"crop={even(w / 4)}:{even(h / 4)},gblur=sigma=8,scale={w}:{h},setsar=1[b0]")
+                  f"crop={even(w / 4)}:{even(h / 4)},gblur=sigma=8,scale={w}:{h}{dark},setsar=1[b0]")
     else:
         color = layout["color"] if layout["bg"] == "color" else "black"
         graph += f";[bg]nullsink;color=c={color}:s={w}x{h}:r=30:d={duration:.6f},settb=AVTB[b0]"
@@ -408,9 +410,17 @@ def _layout_graph(layout: dict, size: tuple[int, int], source_size: tuple[int, i
     graph += f";[b{len(panes)}]"
     if layout["motion"] != "none":
         fraction = f"clip(t/{duration:.6f},0,1)"
-        zoom = f"1+0.12*{fraction}" if layout["motion"] == "zoom_in" else f"1.12-0.12*{fraction}"
-        graph += (f"scale=w='ceil({w}*({zoom})/2)*2':h='ceil({h}*({zoom})/2)*2':eval=frame,"
-                  f"crop={w}:{h},")
+        if layout["motion"] in ("pan_left", "pan_right"):
+            pw, ph = even(w * 1.12), even(h * 1.12)
+            pan = f"(1-{fraction})" if layout["motion"] == "pan_left" else fraction
+            graph += (f"scale={pw}:{ph}:flags=lanczos,"
+                      f"crop={w}:{h}:x='floor((iw-ow)*({pan})/2)*2':y='(ih-oh)/2',")
+        else:
+            zoom = (f"1+0.12*{fraction}" if layout["motion"] == "zoom_in"
+                    else f"1.12-0.12*{fraction}" if layout["motion"] == "zoom_out"
+                    else "1+0.06*(0.5-0.5*cos(2*PI*t/1.5))")
+            graph += (f"scale=w='ceil({w}*({zoom})/2)*2':h='ceil({h}*({zoom})/2)*2':eval=frame,"
+                      f"crop={w}:{h},")
     return graph + "null"
 
 
