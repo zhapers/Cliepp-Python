@@ -2152,13 +2152,14 @@ VIEWS.models = async (root, ctx) => {
     els.updInstall.hidden = !info.available || Boolean(info.staged);
     els.updApply.hidden = !info.staged;
     if (info.release_notes && (info.available || info.staged)) {
-      els.updNotes.textContent = (info.release_name ? info.release_name + "\n\n" : "") + info.release_notes;
+      const noteRaw = [info.release_name && !info.release_notes.includes(info.release_name) ? "## " + info.release_name : "", info.release_notes].filter(Boolean).join("\n\n");
+      renderUpdateNotes(els.updNotes, noteRaw);
       els.updNotes.hidden = false;
     } else {
       els.updNotes.hidden = true;
     }
     if (info.error) say(els.updStatus, false, info.error);
-    else if (info.staged) say(els.updStatus, true, "Pembaruan v" + info.staged_version + " siap diterapkan. Klik Restart & Terapkan.");
+    else if (info.staged) say(els.updStatus, true, "Pembaruan v" + info.staged_version + " siap diterapkan. Klik Restart Aplikasi.");
     else if (info.available) say(els.updStatus, true, "Versi baru v" + info.latest_version + " tersedia.");
     else if (info.prefs?.last_checked) say(els.updStatus, null, "Aplikasi sudah menggunakan versi terbaru.");
     else say(els.updStatus, null, "");
