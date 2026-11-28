@@ -57,6 +57,55 @@ def _contain_children():
 
 
 _chrome_refs = []
+_WEBVIEW2_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+_WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+
+
+def has_webview2_runtime() -> bool:
+    """Return True when Microsoft Edge WebView2 Runtime is available on Windows 10/11."""
+    if os.name != "nt":
+        return True
+    env_dir = (os.environ.get("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER") or "").strip()
+    if env_dir and Path(env_dir).is_dir():
+        return True
+    try:
+        import winreg
+    except ImportError:
+        return True
+    locations = (
+        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{_WEBVIEW2_GUID}"),
+        (winreg.HKEY_CURRENT_USER, rf"Software\Microsoft\EdgeUpdate\Clients\{_WEBVIEW2_GUID}"),
+        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{_WEBVIEW2_GUID}"),
+    )
+    for hive, subkey in locations:
+        try:
+            with winreg.OpenKey(hive, subkey) as key:
+                ver, _ = winreg.QueryValueEx(key, "pv")
+                if isinstance(ver, str) and ver.strip() and ver.strip() != "0.0.0.0":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _ensure_webview2() -> bool:
+    if has_webview2_runtime():
+        return True
+    msg = (
+        "Cliepp membutuhkan Microsoft Edge WebView2 Runtime untuk berjalan di Windows 10/11.\n\n"
+        "Komponen ini belum terdeteksi di perangkat Anda. Buka halaman unduhan resmi Microsoft WebView2 sekarang?"
+    )
+    print(f"error: Microsoft Edge WebView2 Runtime missing ({_WEBVIEW2_URL})", file=sys.stderr)
+    try:
+        ans = ctypes.WinDLL("user32", use_last_error=True).MessageBoxW(
+            None, msg, "Cliepp — WebView2 Runtime Diperlukan", 0x00000034,  # MB_YESNO | MB_ICONWARNING
+        )
+        if ans == 6:  # IDYES
+            import webbrowser
+            webbrowser.open(_WEBVIEW2_URL)
+    except Exception:
+        pass
+    return False
 
 
 def _chrome(window):
@@ -77,8 +126,11 @@ def _chrome(window):
     def proc(h, msg, wp, lp):
         if msg == 0x83 and wp:  # WM_NCCALCSIZE: client area = whole window
             if user.IsZoomed(h):  # maximized windows overhang the screen by the frame width
-                dpi = user.GetDpiForWindow(h)
-                f = user.GetSystemMetricsForDpi(32, dpi) + user.GetSystemMetricsForDpi(92, dpi)
+                if hasattr(user, "GetDpiForWindow") and hasattr(user, "GetSystemMetricsForDpi"):
+                    dpi = user.GetDpiForWindow(h)
+                    f = user.GetSystemMetricsForDpi(32, dpi) + user.GetSystemMetricsForDpi(92, dpi)
+                else:
+                    f = user.GetSystemMetrics(32) + 4
                 r = ctypes.cast(lp, ctypes.POINTER(wintypes.RECT)).contents
                 r.left += f; r.top += f; r.right -= f; r.bottom -= f
             return 0
@@ -113,6 +165,8 @@ def _chrome(window):
 
 
 def main() -> int:
+    if not _ensure_webview2():
+        return 1
     _contain_children()
     os.environ["PYWEBVIEW_GUI"] = "edgechromium"
     import uvicorn
