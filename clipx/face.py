@@ -327,70 +327,295 @@ def layout_faces(video: Path, width: int, height: int, start: float, end: float,
     return sorted(faces, key=lambda box: box["x"])
 
 
-def track_box(video, width, height, start, end, box, cancel=None, timeout=20):
-    """Track face motion inside the marked box, keeping the user's framing."""
+def _extract_patch(frame, cx: float, cy: float, pw: float, ph: float, side: int = 16):
+    import numpy as np
+
+    h, w = frame.shape[:2]
+    pw = max(4.0, min(float(w), float(pw)))
+    ph = max(4.0, min(float(h), float(ph)))
+    sx = max(0.0, min(w - pw, cx - pw / 2.0))
+    sy = max(0.0, min(h - ph, cy - ph / 2.0))
+    xs = np.clip(np.round(sx + (np.arange(side) + 0.5) * (pw / side)).astype(np.intp), 0, w - 1)
+    ys = np.clip(np.round(sy + (np.arange(side) + 0.5) * (ph / side)).astype(np.intp), 0, h - 1)
+    patch = frame[ys[:, None], xs[None, :]].astype(np.float32)
+    return patch, float(patch.std())
+
+
+def _patch_zncc(a, b) -> float:
+    import numpy as np
+
+    da = a - float(a.mean())
+    db = b - float(b.mean())
+    denom = math.sqrt(float((da * da).sum()) * float((db * db).sum()))
+    if denom < 1e-5:
+        return 0.0
+    return float((da * db).sum()) / denom
+
+
+def _search_template_ncc(frame, tpl, cx: float, cy: float, pw: float, ph: float, radius: float) -> tuple[float, float, float]:
+    import numpy as np
+
+    h, w = frame.shape[:2]
+    th, tw = tpl.shape[:2]
+    pw = max(4.0, min(float(w), float(pw)))
+    ph = max(4.0, min(float(h), float(ph)))
+    dx_step, dy_step = pw / tw, ph / th
+    sx0 = max(0.0, cx - radius - pw / 2.0)
+    sy0 = max(0.0, cy - radius - ph / 2.0)
+    sx1 = min(float(w), cx + radius + pw / 2.0)
+    sy1 = min(float(h), cy + radius + ph / 2.0)
+    rw = max(tw, int(math.ceil((sx1 - sx0) / dx_step)))
+    rh = max(th, int(math.ceil((sy1 - sy0) / dy_step)))
+    xs = np.clip(np.round(sx0 + (np.arange(rw) + 0.5) * dx_step).astype(np.intp), 0, w - 1)
+    ys = np.clip(np.round(sy0 + (np.arange(rh) + 0.5) * dy_step).astype(np.intp), 0, h - 1)
+    roi = frame[ys[:, None], xs[None, :]].astype(np.float32)
+    if roi.shape[0] < th or roi.shape[1] < tw:
+        return cx, cy, 0.0
+    dt = tpl - float(tpl.mean())
+    t_norm = math.sqrt(float((dt * dt).sum()))
+    if t_norm < 1e-5:
+        return cx, cy, 0.0
+
+    windows = np.lib.stride_tricks.sliding_window_view(roi, (th, tw, 3))[:, :, 0, :, :, :]
+    ny, nx = windows.shape[:2]
+    n_pix = float(th * tw * 3)
+    inv_r2 = 1.0 / max(radius * radius, 1.0)
+
+    def eval_grid(gy0: int, gy1: int, gx0: int, gx1: int, stride: int):
+        sub = windows[gy0:gy1:stride, gx0:gx1:stride]
+        dot = np.einsum("ijhwc,hwc->ij", sub, dt)
+        s1 = sub.sum(axis=(2, 3, 4))
+        s2 = np.einsum("ijhwc,ijhwc->ij", sub, sub)
+        var = np.maximum(1e-5, s2 - (s1 * s1) / n_pix)
+        zncc = dot / (t_norm * np.sqrt(var))
+        ys_idx = np.arange(gy0, gy1, stride, dtype=np.float32)
+        xs_idx = np.arange(gx0, gx1, stride, dtype=np.float32)
+        cy_grid = sy0 + ys_idx * dy_step + ph / 2.0
+        cx_grid = sx0 + xs_idx * dx_step + pw / 2.0
+        dist2 = (cy_grid[:, None] - cy) ** 2 + (cx_grid[None, :] - cx) ** 2
+        score = zncc - 0.08 * (dist2 * inv_r2)
+        iy, ix = np.unravel_index(int(np.argmax(score)), score.shape)
+        by, bx = gy0 + iy * stride, gx0 + ix * stride
+        return by, bx, float(zncc[iy, ix])
+
+    cs = 3 if max(ny, nx) > 120 else (2 if max(ny, nx) > 20 else 1)
+    by, bx, best_z = eval_grid(0, ny, 0, nx, cs)
+    if cs > 1:
+        by, bx, best_z = eval_grid(max(0, by - cs), min(ny, by + cs + 1), max(0, bx - cs), min(nx, bx + cs + 1), 1)
+    best_cx = max(0.0, min(float(w), sx0 + bx * dx_step + pw / 2.0))
+    best_cy = max(0.0, min(float(h), sy0 + by * dy_step + ph / 2.0))
+    return best_cx, best_cy, best_z
+
+
+def _detect_in_roi(detector, mp_mod, frame, cx: float, cy: float, win_side: int) -> list[tuple[float, float, float, float]]:
+    import numpy as np
+
+    h, w = frame.shape[:2]
+    side = max(16, min(int(win_side), w, h))
+    x0 = max(0, min(w - side, int(round(cx - side / 2.0))))
+    y0 = max(0, min(h - side, int(round(cy - side / 2.0))))
+    tile = np.ascontiguousarray(frame[y0:y0 + side, x0:x0 + side])
+    result = detector.detect(mp_mod.Image(image_format=mp_mod.ImageFormat.SRGB, data=tile))
+    detections = []
+    for d in result.detections:
+        b = d.bounding_box
+        if b.width <= 0 or b.height <= 0:
+            continue
+        detections.append((x0 + b.origin_x + b.width / 2.0, y0 + b.origin_y + b.height / 2.0, float(b.width), float(b.height)))
+    return detections
+
+
+def track_box(video, width, height, start, end, box, cancel=None, timeout=20, ref_time=None, fallback_template=True):
+    """Lock onto the marked target on the reference frame and follow it frame-by-frame across the full source frame."""
     import mediapipe as mp
     import numpy as np
+
     deadline = time.monotonic() + timeout
-    fps = min(5, 599 / max(.001, end - start))
-    bw, bh = min(_even(width), _even(box["w"] * width)), min(_even(height), _even(box["h"] * height))
-    left = max(0, min(width - bw, int(box["x"] * width / 2) * 2))
-    top = max(0, min(height - bh, int(box["y"] * height / 2) * 2))
-    # ponytail: BlazeFace needs square input; tile wide/tall panes rather than squeeze the whole pane.
-    side = min(bw, bh)
-    steps = max(1, math.ceil(max(bw, bh) / side * 1.5))
-    offsets = sorted({(round(i * (bw - side) / max(1, steps - 1)),
-                       round(i * (bh - side) / max(1, steps - 1))) for i in range(steps)})
-    keys, first = [], None
-    x, y = None, None
-    frame_bytes = bw * bh * 3
-    with _detector(cancel, deadline) as detector, child_process([
-        ffmpeg(), "-v", "error", "-nostdin", "-ss", str(start), "-i", str(video), "-t", str(end - start),
-        "-vf", f"fps={fps},crop={bw}:{bh}:{left}:{top}", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
-        cancel, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW) as process:
-        while len(keys) < 600:
-            if cancel is not None and cancel.is_set():
-                raise Cancelled("tracking cancelled")
-            if time.monotonic() >= deadline:
-                raise TimeoutError("tracking timed out")
+    fps = min(5.0, 599.0 / max(.001, end - start))
+    scale = min(1.0, 480.0 / max(1, width, height))
+    dw, dh = _even(width * scale), _even(height * scale)
+    bx, by = box["x"] * dw, box["y"] * dh
+    bw, bh = max(8.0, box["w"] * dw), max(8.0, box["h"] * dh)
+    bcx, bcy = bx + bw / 2.0, by + bh / 2.0
+    ref_idx = 0 if ref_time is None else max(0, min(599, int(round(max(0.0, float(ref_time)) * fps))))
+    vf = f"fps={fps}" if (dw == width and dh == height) else f"fps={fps},scale={dw}:{dh}"
+    frame_bytes = dw * dh * 3
+
+    def check_limits():
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("tracking cancelled")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("tracking timed out")
+
+    def init_lock(detector, frame):
+        win_side = max(int(max(bw, bh) * 1.6), int(min(dw, dh) * 0.35))
+        cands = _detect_in_roi(detector, mp, frame, bcx, bcy, win_side)
+        inside = [c for c in cands if bx - 0.15 * bw <= c[0] <= bx + 1.15 * bw and by - 0.15 * bh <= c[1] <= by + 1.15 * bh]
+        if inside:
+            fx, fy, fw, fh = min(inside, key=lambda c: math.hypot((c[0] - bcx) / max(bw, 1.0), (c[1] - bcy) / max(bh, 1.0)))
+            tfw, tfh = max(8.0, fw), max(8.0, fh)
+            tpl, std = _extract_patch(frame, fx, fy, tfw, tfh, 16)
+            return {
+                "mode": "face", "cur_x": fx, "cur_y": fy, "vx": 0.0, "vy": 0.0,
+                "tfw": tfw, "tfh": tfh, "off_x": bcx - fx, "off_y": bcy - fy,
+                "anchor_tpl": tpl, "live_tpl": tpl.copy(), "blended_tpl": tpl.copy(), "anchor_std": std,
+            }
+        if fallback_template:
+            tfw, tfh = max(12.0, bw * 0.65), max(12.0, bh * 0.65)
+            tpl, std = _extract_patch(frame, bcx, bcy, tfw, tfh, 16)
+            if std >= 3.5:
+                return {
+                    "mode": "template", "cur_x": bcx, "cur_y": bcy, "vx": 0.0, "vy": 0.0,
+                    "tfw": tfw, "tfh": tfh, "off_x": 0.0, "off_y": 0.0,
+                    "anchor_tpl": tpl, "live_tpl": tpl.copy(), "blended_tpl": tpl.copy(), "anchor_std": std,
+                }
+        return {"mode": "pending"}
+
+    def step(detector, frame, state):
+        if state["mode"] == "pending":
+            fresh = init_lock(detector, frame)
+            if fresh["mode"] == "pending":
+                return state, None
+            state.clear()
+            state.update(fresh)
+            return state, (state["cur_x"] + state["off_x"], state["cur_y"] + state["off_y"])
+
+        px = max(0.0, min(dw - 1.0, state["cur_x"] + 0.3 * state["vx"]))
+        py = max(0.0, min(dh - 1.0, state["cur_y"] + 0.3 * state["vy"]))
+        ref_span = max(state["tfw"], state["tfh"], min(bw, bh) * 0.4, 16.0)
+        matched = False
+
+        if state["mode"] == "face":
+            win_side = int(max(min(dw, dh) * 0.35, min(min(dw, dh), ref_span * 3.5)))
+            cands = _detect_in_roi(detector, mp, frame, px, py, win_side)
+            best = None
+            for fx, fy, fw, fh in cands:
+                dist = math.hypot(fx - px, fy - py) / max(ref_span, 1.0)
+                if dist > 1.6:
+                    continue
+                size_ratio = max(fw / max(state["tfw"], 1.0), state["tfw"] / max(fw, 1.0))
+                if size_ratio > 2.2:
+                    continue
+                if state["anchor_std"] >= 3.5:
+                    cand_patch, _ = _extract_patch(frame, fx, fy, fw, fh, 16)
+                    corr = _patch_zncc(cand_patch, state["blended_tpl"])
+                    if corr < 0.20:
+                        continue
+                else:
+                    cand_patch, corr = None, 0.5
+                score = corr * 0.55 - dist * 0.35 - abs(math.log(max(fw, 1.0) / max(state["tfw"], 1.0))) * 0.15
+                if best is None or score > best[0]:
+                    best = (score, fx, fy, fw, fh, corr, cand_patch)
+            if best is not None:
+                _, fx, fy, fw, fh, corr, cand_patch = best
+                state["vx"], state["vy"] = fx - state["cur_x"], fy - state["cur_y"]
+                state["cur_x"], state["cur_y"] = fx, fy
+                state["tfw"] = 0.85 * state["tfw"] + 0.15 * fw
+                state["tfh"] = 0.85 * state["tfh"] + 0.15 * fh
+                if cand_patch is not None and corr >= 0.65:
+                    state["live_tpl"] = 0.92 * state["live_tpl"] + 0.08 * cand_patch
+                    state["blended_tpl"] = 0.65 * state["anchor_tpl"] + 0.35 * state["live_tpl"]
+                matched = True
+
+        if not matched and fallback_template and state["anchor_std"] >= 3.5:
+            radius = max(24.0, min(max(dw, dh) * 0.30, ref_span * 1.4))
+            nx, ny, zncc = _search_template_ncc(frame, state["blended_tpl"], px, py, state["tfw"], state["tfh"], radius)
+            if zncc >= 0.45:
+                state["vx"], state["vy"] = nx - state["cur_x"], ny - state["cur_y"]
+                state["cur_x"], state["cur_y"] = nx, ny
+                if zncc >= 0.72:
+                    mpatch, _ = _extract_patch(frame, nx, ny, state["tfw"], state["tfh"], 16)
+                    state["live_tpl"] = 0.92 * state["live_tpl"] + 0.08 * mpatch
+                    state["blended_tpl"] = 0.65 * state["anchor_tpl"] + 0.35 * state["live_tpl"]
+                matched = True
+
+        if not matched:
+            state["vx"] *= 0.3
+            state["vy"] *= 0.3
+        return state, (state["cur_x"] + state["off_x"], state["cur_y"] + state["off_y"])
+
+    def clone_state(s):
+        out = dict(s)
+        for k in ("anchor_tpl", "live_tpl", "blended_tpl"):
+            if k in out:
+                out[k] = out[k].copy()
+        return out
+
+    centers: list[tuple[float, float] | None] = []
+    pre_frames = []
+    anchor = None
+    fwd_state = None
+    stream_cmd = [ffmpeg(), "-v", "error", "-nostdin", "-ss", str(start), "-i", str(video), "-t", str(end - start),
+                  "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
+
+    with _detector(cancel, deadline) as detector, child_process(
+        stream_cmd, cancel, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW
+    ) as process:
+        count = 0
+        while count < 600:
+            check_limits()
             data = process.stdout.read(frame_bytes)
             if not data:
                 break
             if len(data) != frame_bytes:
                 raise RuntimeError("incomplete tracking frame")
-            frame = np.frombuffer(data, np.uint8).reshape(bh, bw, 3)
-            boxes = []
-            for ox, oy in offsets:
-                if cancel is not None and cancel.is_set():
-                    raise Cancelled("tracking cancelled")
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("tracking timed out")
-                tile = np.ascontiguousarray(frame[oy:oy + side, ox:ox + side])
-                result = detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=tile))
-                boxes += [(ox, oy, detection.bounding_box) for detection in result.detections]
-            if boxes:
-                ox, oy, best = max(boxes, key=lambda item: item[2].width * item[2].height)
-                x = (left + ox + best.origin_x + best.width / 2) / width
-                y = (top + oy + best.origin_y + best.height / 2) / height
-                if first is None:
-                    first = len(keys)
-            keys.append({"t": len(keys) / fps, "x": x, "y": y, "w": box["w"], "h": box["h"]})
+            frame = np.frombuffer(data, np.uint8).reshape(dh, dw, 3).copy()
+            if count < ref_idx:
+                pre_frames.append(frame)
+            elif count == ref_idx:
+                anchor = init_lock(detector, frame)
+                centers = [None] * (len(pre_frames) + 1)
+                if anchor["mode"] != "pending":
+                    centers[ref_idx] = (anchor["cur_x"] + anchor["off_x"], anchor["cur_y"] + anchor["off_y"])
+                if pre_frames:
+                    bwd = clone_state(anchor)
+                    for back_i in range(len(pre_frames) - 1, -1, -1):
+                        check_limits()
+                        bwd, pt = step(detector, pre_frames[back_i], bwd)
+                        centers[back_i] = pt
+                    pre_frames.clear()
+                fwd_state = clone_state(anchor)
+            else:
+                fwd_state, pt = step(detector, frame, fwd_state)
+                centers.append(pt)
+            count += 1
         if process.wait():
             if cancel is not None and cancel.is_set():
                 raise Cancelled("tracking cancelled")
             raise RuntimeError("tracking decode failed")
-    if cancel is not None and cancel.is_set():
-        raise Cancelled("tracking cancelled")
-    if time.monotonic() >= deadline:
-        raise TimeoutError("tracking timed out")
-    if first is None:
+
+    check_limits()
+    if not count:
         return []
-    xs = _median([key["x"] if key["x"] is not None else keys[first]["x"] for key in keys])
-    ys = _median([key["y"] if key["y"] is not None else keys[first]["y"] for key in keys])
-    for key, x, y in zip(keys, xs, ys):
-        key["x"] = max(0, min(1 - box["w"], box["x"] + x - xs[first]))
-        key["y"] = max(0, min(1 - box["h"], box["y"] + y - ys[first]))
-    return keys
+    if anchor is None and pre_frames:
+        anchor = init_lock(detector, pre_frames[-1])
+        centers = [None] * len(pre_frames)
+        if anchor["mode"] != "pending":
+            centers[-1] = (anchor["cur_x"] + anchor["off_x"], anchor["cur_y"] + anchor["off_y"])
+        bwd = clone_state(anchor)
+        for back_i in range(len(pre_frames) - 2, -1, -1):
+            bwd, pt = step(detector, pre_frames[back_i], bwd)
+            centers[back_i] = pt
+        pre_frames.clear()
+
+    valid = [pt for pt in centers if pt is not None]
+    if not valid:
+        return []
+    fill = valid[0]
+    norm_x = [(pt[0] if pt is not None else fill[0]) / dw for pt in centers]
+    norm_y = [(pt[1] if pt is not None else fill[1]) / dh for pt in centers]
+    xs = _median(norm_x)
+    ys = _median(norm_y)
+    return [
+        {
+            "t": i / fps,
+            "x": max(0.0, min(1.0 - box["w"], mx - box["w"] / 2.0)),
+            "y": max(0.0, min(1.0 - box["h"], my - box["h"] / 2.0)),
+            "w": box["w"],
+            "h": box["h"],
+        }
+        for i, (mx, my) in enumerate(zip(xs, ys))
+    ]
 
 
 def crop_size(info: VideoInfo, out_w: int, out_h: int, zoom: float = 1.0) -> tuple[int, int]:
