@@ -160,7 +160,10 @@ def _style(style: dict | None) -> dict:
     for key, lo, hi in (("size", 1, 500), ("outline", 0, 50), ("shadow", 0, 50),
                         ("position", 0, 1), ("max_words", 1, 6), ("phrase_gap", 0.2, 2)):
         result[key] = _number(result[key], lo, hi)
-    if result["animation"] not in {"none", "pop", "fade", "rise", "zoom", "type", "typewriter", "bounce"}:
+    if result["animation"] not in {
+        "none", "pop", "fade", "rise", "zoom", "type", "typewriter", "bounce",
+        "slam", "slide_left", "slide_right", "blur_in", "shake", "glow_pulse",
+    }:
         raise ValueError("unknown caption animation")
     if not isinstance(result["words"], dict):
         raise ValueError("caption words overrides need a dict")
@@ -377,6 +380,12 @@ def caption_events(
     position = rf"\an5\pos({x:g},{y:g})"
     if animation == "rise":
         position = rf"\an5\move({x:g},{y + h * 0.02:g},{x:g},{y:g},0,160)"
+    elif animation == "slide_left":
+        position = rf"\an5\move({x + w * 0.07:g},{y:g},{x:g},{y:g},0,170)\fad(70,0)"
+    elif animation == "slide_right":
+        position = rf"\an5\move({x - w * 0.07:g},{y:g},{x:g},{y:g},0,170)\fad(70,0)"
+    elif animation == "blur_in":
+        position = rf"\an5\pos({x:g},{y:g})\blur10\fad(120,60)\t(0,180,\blur0)"
     elif animation == "fade":
         position += r"\fad(80,80)"
     local = _local_words(words, clip_start, clip_end)
@@ -425,6 +434,12 @@ def caption_events(
                     tags += r"\fscx115\fscy115\t(0,120,\fscx100\fscy100)"
                 elif active and animation == "zoom":
                     tags += r"\fscx75\fscy75\t(0,180,\fscx100\fscy100)"
+                elif active and animation == "slam":
+                    tags += r"\fscx165\fscy165\blur6\t(0,160,\fscx100\fscy100\blur0)"
+                elif active and animation == "shake":
+                    tags += r"\fscx112\fscy112\frz-4\t(0,45,\frz4)\t(45,90,\frz-3)\t(90,135,\frz2)\t(135,180,\frz0\fscx100\fscy100)"
+                elif active and animation == "glow_pulse":
+                    tags += r"\fscx108\fscy108\blur4\t(0,220,\fscx100\fscy100\blur0)"
                 text = caption_case(other["w"], override.get("case", style["case"]))
                 parts.append("{" + tags + "}" + text)
             if animation == "typewriter":
@@ -727,17 +742,32 @@ def build_ass(
         lines[0] = lines[0].replace("[Events]", hook_line + "\n[Events]")
         end = hook_range["end"] - hook_range["start"] if hook_range else min(float(hook_style["duration"]), clip_end - clip_start)
         wrapped, boxes = _hook_layout(hook, hook_style, w, h)
-        slam = hook_style.get("animation") == "slam"
+        hook_anim = hook_style.get("animation") or "none"
+        slam = hook_anim == "slam"
         if slam:
             from .vfx import hook_slam_tags
             motion = hook_slam_tags(end)
         rotation = (rf"\org({w / 2:g},{h * hook_style['y']:g})\frz{hook_style['tilt']:g}" if hook_style["tilt"] else "")
+        def hook_motion_tags(px: float, py: float, tilt: float) -> str:
+            if hook_anim == "bounce":
+                return _bounce_tags(px, py)
+            if hook_anim == "pop":
+                return rf"\pos({px:g},{py:g})\fad(80,150)\fscx70\fscy70\t(0,180,\fscx108\fscy108)\t(180,260,\fscx100\fscy100)"
+            if hook_anim == "slide_up":
+                return rf"\move({px:g},{py + h * 0.04:g},{px:g},{py:g},0,240)\fad(120,150)"
+            if hook_anim == "slide_down":
+                return rf"\move({px:g},{py - h * 0.04:g},{px:g},{py:g},0,240)\fad(120,150)"
+            if hook_anim == "blur_in":
+                return rf"\pos({px:g},{py:g})\blur12\fad(180,150)\t(0,260,\blur0)"
+            if hook_anim == "shake":
+                return rf"\pos({px:g},{py:g})\fad(80,150)\fscx114\fscy114\frz{tilt - 4:g}\t(0,55,\frz{tilt + 4:g})\t(55,110,\frz{tilt - 3:g})\t(110,165,\frz{tilt + 2:g})\t(165,220,\frz{tilt:g}\fscx100\fscy100)"
+            return rf"\pos({px:g},{py:g})\fad(150,150)"
         if boxes:
             drawing_position = r"\an7\pos(0,0)\fad(150,150)"
-            if hook_style.get("animation") == "bounce":
+            if hook_anim in {"bounce", "pop", "slide_up", "slide_down", "blur_in", "shake"}:
                 center_x, center_y = w / 2, h * hook_style["y"]
                 boxes = [(a - center_x, b - center_y, c - center_x, d - center_y) for a, b, c, d in boxes]
-                drawing_position = r"\an7" + _bounce_tags(center_x, center_y)
+                drawing_position = r"\an7" + hook_motion_tags(center_x, center_y, hook_style["tilt"])
             drawing = _hook_drawing(boxes, hook_style, scale)
             tags = (rf"{{{drawing_position}\bord0\shad0\1c{_colour(hook_style['box'])}"
                     rf"\1a&H{round((1 - hook_style['box_opacity']) * 255):02X}&{rotation}\p1}}")
@@ -755,8 +785,8 @@ def build_ass(
                             tags = rf"{{{base}\pos({x:g},{y + offset * scale:g})\alpha&HD0&\blur5\fad(0,{round((b-a)*1000)})}}"
                         lines.append(f"Dialogue: {48 + ghost},{ass_time(a)},{ass_time(b)},Hook,,0,0,0,,{tags}{text}\n")
                 tags = rf"{{{base}\pos({x:g},{y:g}){rotation}{motion}}}"
-            elif hook_style.get("animation") == "bounce":
-                tags = rf"{{\an{anchor}{_bounce_tags(x, y)}\q2{rotation}}}"
+            elif hook_anim in {"bounce", "pop", "slide_up", "slide_down", "blur_in", "shake"}:
+                tags = rf"{{\an{anchor}{hook_motion_tags(x, y, hook_style['tilt'])}\q2{rotation}}}"
             else:
                 tags = rf"{{\an{anchor}\pos({x:g},{y:g})\fad(150,150)\q2{rotation}}}"
             lines.append(f"Dialogue: {52 if boxes else 51},0:00:00.00,{ass_time(end)},Hook,,0,0,0,,{tags}{text}\n")
