@@ -4199,7 +4199,51 @@ def test_editor_prefs():
                 check("reject invalid autosave_mode", client.put("/api/settings/editor", json={"autosave_mode": "hourly"}).status_code == 400)
 
 
+def test_sfx_and_animations() -> None:
+    print("sfx library & extended animations")
+    import wave
+    import numpy as np
+    from fastapi.testclient import TestClient
+    from clipx.web import app
+    from clipx.sfx import SFX_CATALOG, ensure_sfx
+    from clipx.config import BRANDING_DEFAULTS, validate_branding
+    from clipx.captions import DEFAULT_STYLE, _style
+
+    check("15 builtin SFX defined", len(SFX_CATALOG) == 15)
+    for item in SFX_CATALOG:
+        wav_path = ensure_sfx(item["id"])
+        check(f"sfx wav exists {item['id']}", wav_path.is_file())
+        with wave.open(str(wav_path), "rb") as wf:
+            check(f"sfx stereo 48k {item['id']}", wf.getnchannels() == 2 and wf.getframerate() == 48000 and wf.getsampwidth() == 2)
+            raw = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2").astype(np.float64) / 32767.0
+        peak = float(np.max(np.abs(raw))) if raw.size else 0.0
+        rms = float(np.sqrt(np.mean(raw ** 2))) if raw.size else 0.0
+        check(f"sfx headroom {item['id']}", 0.2 <= peak <= 0.892 and rms > 0.02, f"peak={peak:.3f}, rms={rms:.3f}")
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        res = client.get("/api/sfx/library")
+        check("GET /api/sfx/library 200", res.status_code == 200 and len(res.json().get("sfx", [])) == 15)
+        wav_res = client.get("/api/sfx/builtin/whoosh_fast")
+        check("GET /api/sfx/builtin/whoosh_fast 200", wav_res.status_code == 200 and wav_res.headers.get("content-type", "").startswith("audio/wav"))
+        check("GET /api/sfx/builtin/missing 404", client.get("/api/sfx/builtin/missing_sfx").status_code == 404)
+
+    words = [{"w": "Tes", "s": 0, "e": 0.4, "i": 0}, {"w": "Animasi", "s": 0.45, "e": 0.9, "i": 1}]
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "anim.ass"
+        for anim in ("none", "pop", "bounce", "slam", "fade", "rise", "zoom", "slide_left", "slide_right", "blur_in", "shake", "glow_pulse", "type", "typewriter"):
+            style = {**DEFAULT_STYLE, "animation": anim}
+            check(f"caption anim {anim}", bool(_style(style)))
+            count = build_ass(words, path, 0, 1.5, style=style, size=(180, 320))
+            check(f"caption anim ASS events {anim}", count > 0 and path.read_text().strip() != "")
+        for hanim in ("none", "slam", "bounce", "pop", "slide_up", "slide_down", "blur_in", "shake"):
+            hook_style = {**BRANDING_DEFAULTS["hook"], "enabled": True, "animation": hanim}
+            validate_branding({"hook": hook_style})
+            count = build_ass([], path, 0, 2.0, hook="Judul Viral", hook_style=hook_style, size=(180, 320))
+            check(f"hook anim ASS {hanim}", count > 0 and ",Hook," in path.read_text())
+
+
 def main() -> int:
+    test_sfx_and_animations()
     test_editor_prefs()
     test_win10_compat()
     test_updater_portable()
