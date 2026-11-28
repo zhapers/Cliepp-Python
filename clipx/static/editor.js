@@ -653,7 +653,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     if (rawCb && Number.isFinite(rawCb.fx) && Number.isFinite(rawCb.fy)) cbPos = { fx: Math.max(0, Math.min(1, rawCb.fx)), fy: Math.max(0, Math.min(1, rawCb.fy)) };
   } catch {}
   let drawCanvasBar = () => {}, clampCanvasBar = () => {}, syncSplitOverlay = () => {}, syncFreeOverlay = () => {};
-  els.back.href = "#/new";
+  if (els.back) els.back.href = "#/new";
   Header.use(ctx, { mid: els.hmid, acts: els.hacts });
 
   try {
@@ -670,10 +670,15 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   els.clipSwitch.value = cid;
   const clipIndex = project.clips.indexOf(clip);
   els.clipPrev.disabled = clipIndex === 0; els.clipNext.disabled = clipIndex === project.clips.length - 1;
+  if (els.clipPos) {
+    els.clipPos.textContent = "Klip " + (clipIndex + 1) + "/" + project.clips.length;
+    els.clipPos.title = "Klip " + (clipIndex + 1) + " dari " + project.clips.length + " — " + (clip.title || "Tanpa judul") + " (klik untuk daftar klip)";
+  }
   const switchClip = (id) => { if (id && id !== cid) { if (root.studio) root.studio.openClip(id); else location.hash = "#/p/" + pid + "/edit/" + id; } };
   ctx.on(els.clipSwitch, "change", () => switchClip(els.clipSwitch.value));
   ctx.on(els.clipPrev, "click", () => switchClip(project.clips[clipIndex - 1]?.id));
   ctx.on(els.clipNext, "click", () => switchClip(project.clips[clipIndex + 1]?.id));
+  if (els.clipPos) ctx.on(els.clipPos, "click", () => root.studio?.library?.("clips"));
   const drawSafeZone = () => {
     store.set("clipx.safeZone", els.safeZone.value);
     els.safeOverlay.replaceChildren(...safeZoneRects(els.safeZone.value).map(([x, y, w, h]) => el("div", { class: "safe-block", style: zoneStyle({ x, y, w, h }) })));
@@ -912,7 +917,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     drawHist();
     let timed = false, label = "";
     try {
-      const brand = fillBrandTab.flush();
+      const brand = flushBrandEditors();
       await save.flush();
       await brand;
       await save.flush();
@@ -984,7 +989,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     drawWmTrack();
     drawBrandNote();
     syncMark();
-    fillBrandTab(true);
+    syncBrandEditors(true);
     selSeg = null; selCut = -1; tlSeg = tlAud = -1;
     clip.splits ||= [];
     clip.volume_keys ||= [];
@@ -1575,7 +1580,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
           project.branding_effective = data.effective || {};
           if (ctx.alive) say(els.msg, null, note || "Tersimpan untuk project ini.");
           waiters.forEach((w) => w.res(project.branding_effective));
-          if (!waiters.length && ctx.alive) { syncMark(); fillBrandTab(true); }
+          if (!waiters.length && ctx.alive) { syncMark(); syncBrandEditors(true); }
         })
         .catch((error) => { if (ctx.alive) say(els.msg, false, error.message); waiters.forEach((w) => w.rej(error)); });
     });
@@ -1587,9 +1592,8 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     drawWmTrack();
     drawBrandNote();
   };
-  // Brand tab: same editor as the project page, routed through saveBranding (undoable, one batched PUT).
-  const fillBrandTab = brandingEditor(els.brandbox, ctx, {
-    sections: ["watermark", "intro", "outro", "sfx", "seam_handle", "bottom_banner"],
+  const brandOpts = (sections, extra = {}) => ({
+    sections,
     stage: false,
     compact: true,
     data: () => project.branding_effective || {},
@@ -1598,8 +1602,86 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     save: (change) => new Promise((res, rej) => {
       brandWait.push({ res, rej });
       for (const [section, fields] of Object.entries(change)) saveBranding(section, fields);
-    }).then((effective) => { syncMark(); return effective; }),
+    }).then((effective) => { syncMark(); syncSfxLibraryState(); return effective; }),
+    ...extra,
   });
+  // Brand tab: same editor as the project page, routed through saveBranding (undoable, one batched PUT).
+  const fillBrandTab = brandingEditor(els.brandbox, ctx, brandOpts(root.studio ? ["watermark", "intro", "outro", "seam_handle", "bottom_banner"] : ["watermark", "intro", "outro", "sfx", "seam_handle", "bottom_banner"]));
+  let fillSfxTab = null, syncSfxLibraryState = () => {};
+  if (root.studio?.els?.sfx) {
+    const sfxRoot = el("div", { class: "sfx-panel stack" });
+    const libHead = el("div", { class: "sfx-sec-head" }, el("b", { text: "Efek Suara Bawaan" }), el("span", { class: "hint", text: "Klik putar untuk dengarkan, lalu pasang ke slot." }));
+    const catRow = el("div", { class: "sfx-cats", role: "tablist", "aria-label": "Kategori SFX" });
+    const libList = el("div", { class: "sfx-lib-list" });
+    const slotsHead = el("div", { class: "sfx-sec-head" }, el("b", { text: "Slot Aktif & Volume" }));
+    const sfxSlotsBox = el("div", { class: "sfx-slots-wrap stack" });
+    sfxRoot.append(libHead, catRow, libList, slotsHead, sfxSlotsBox);
+    root.studio.els.sfx.replaceChildren(sfxRoot);
+
+    fillSfxTab = brandingEditor(sfxSlotsBox, ctx, brandOpts(["sfx"], { flat: true }));
+    let sfxCatalog = [], activeCat = "all";
+    const assignBtns = [];
+    const SLOTS = [["hook", "Pembuka"], ["transition", "Transisi"], ["click", "Klik"]];
+
+    syncSfxLibraryState = () => {
+      const sfxCfg = project.branding_effective?.sfx || {};
+      for (const { slot, path, btn } of assignBtns) {
+        const active = Boolean(sfxCfg[slot]?.enabled && sfxCfg[slot]?.path === path);
+        btn.setAttribute("aria-pressed", String(active));
+      }
+    };
+
+    const drawSfxCatalog = () => {
+      assignBtns.length = 0;
+      const cats = [["all", "Semua"]];
+      const seen = new Set();
+      for (const item of sfxCatalog) {
+        if (!seen.has(item.category)) { seen.add(item.category); cats.push([item.category, item.category_label]); }
+      }
+      catRow.replaceChildren(...cats.map(([key, label]) => {
+        const pill = el("button", { type: "button", class: "sfx-cat", role: "tab", "aria-selected": String(key === activeCat), text: label });
+        ctx.on(pill, "click", () => { activeCat = key; drawSfxCatalog(); });
+        return pill;
+      }));
+      const items = activeCat === "all" ? sfxCatalog : sfxCatalog.filter((x) => x.category === activeCat);
+      libList.replaceChildren(...items.map((item) => {
+        const playBtn = el("button", { type: "button", class: "ibtn sfx-play-btn", title: "Putar " + item.name, "aria-label": "Putar " + item.name, innerHTML: icon("play-fill") });
+        ctx.on(playBtn, "click", () => playSfxPreview(item.url));
+        const assignRow = el("div", { class: "sfx-assign-row" });
+        for (const [slot, slotLabel] of SLOTS) {
+          const btn = el("button", { type: "button", class: "sfx-assign-btn", text: slotLabel, title: "Pasang ke slot " + slotLabel });
+          ctx.on(btn, "click", () => {
+            const cur = project.branding_effective?.sfx?.[slot];
+            const isSame = Boolean(cur?.enabled && cur?.path === item.path);
+            saveBranding("sfx", { [slot]: { enabled: !isSame, path: item.path } });
+            if (!isSame) playSfxPreview(item.url);
+          });
+          assignBtns.push({ slot, path: item.path, btn });
+          assignRow.append(btn);
+        }
+        return el("div", { class: "sfx-lib-row" },
+          el("div", { class: "sfx-lib-top" },
+            playBtn,
+            el("div", { class: "sfx-lib-meta" },
+              el("span", { class: "sfx-lib-name", text: item.name }),
+              el("span", { class: "sfx-lib-dur", text: item.duration + "s" }))),
+          assignRow);
+      }));
+      syncSfxLibraryState();
+    };
+
+    loadSfxLibrary().then((list) => {
+      if (!ctx.alive) return;
+      sfxCatalog = list;
+      drawSfxCatalog();
+    }).catch(() => {});
+  }
+  const syncBrandEditors = (force) => { fillBrandTab(force); fillSfxTab?.(force); syncSfxLibraryState(); };
+  const flushBrandEditors = async () => {
+    const a = await fillBrandTab.flush();
+    const b = fillSfxTab ? await fillSfxTab.flush() : true;
+    return a && b;
+  };
   const drawBrandNote = () => {
     const b = project.branding_effective || {};
     const on = ["intro", "outro"].filter((key) => b[key] && b[key].enabled).map((key) => key === "intro" ? "Pembuka" : "Penutup");
@@ -1708,7 +1790,9 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   const hookAlign = el("div", { class: "seg", role: "group", "aria-label": "Perataan pembuka" },
     ...["left", "center", "right"].map((value) => el("button", { type: "button", "data-align": value, text: { left: "Kiri", center: "Tengah", right: "Kanan" }[value] })));
   const hookSpacing = el("div", { class: "row" });
-  const hookPills = el("div", { class: "animation-pills", role: "group", "aria-label": "Animasi hook" }, ...[["slam", "Hentak"], ["bounce", "Pantul"], ["none", "Diam"]].map(([v, text]) => el("button", { class: "chip", type: "button", "data-hook-animation": v, text })));
+  const hookPills = el("div", { class: "animation-pills", role: "group", "aria-label": "Animasi hook" },
+    ...[["slam", "Hentak"], ["bounce", "Pantul"], ["pop", "Muncul"], ["slide_up", "Geser Atas"], ["slide_down", "Geser Bawah"], ["blur_in", "Fokus Blur"], ["shake", "Guncang"], ["none", "Diam"]].map(([v, text]) =>
+      el("button", { class: "chip", type: "button", "data-hook-animation": v, text })));
   ctx.on(hookPills, "click", (event) => { const b = event.target.closest("[data-hook-animation]"); if (b) { setHook({ animation: b.dataset.hookAnimation }); fillHook(); } });
   const hookMicroZoom = el("input", { type: "checkbox" });
   ctx.on(hookMicroZoom, "change", () => setHook({ micro_zoom: hookMicroZoom.checked }));
@@ -1719,8 +1803,75 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       el("input", { class: "input", type: "range", id, min: 0, max, step, "data-h": key })));
   }
   els.hshape.parentElement.after(el("div", { class: "field" }, el("span", { class: "label", text: "Perataan" }), hookAlign), hookSpacing);
+  const hookSfxOn = el("input", { type: "checkbox", class: "sw", "aria-label": "Aktifkan suara pembuka" });
+  const hookSfxSel = el("select", { class: "input", "aria-label": "Pilih efek suara pembuka" }, el("option", { value: "", text: "Tanpa suara" }));
+  const hookSfxPlay = el("button", { type: "button", class: "ibtn", title: "Putar pratinjau suara", "aria-label": "Putar pratinjau suara", innerHTML: icon("play-fill") });
+  const hookSfxRec = el("button", { type: "button", class: "btn small hook-sfx-rec", hidden: true });
+  const hookSfxBox = el("div", { class: "hook-sfx-box" },
+    el("label", { class: "brand-head" }, hookSfxOn, el("span", {}, el("b", { text: "Efek suara pembuka (SFX)" }), el("span", { class: "hint", text: "Diputar saat hook muncul di awal klip." }))),
+    el("div", { class: "sfx-pick-row" }, hookSfxSel, hookSfxPlay),
+    hookSfxRec);
+  $("#tp-hook", r).append(hookSfxBox);
+  let sfxItems = [];
+  let suggestedSfxId = "";
+  const syncHookSfxUi = () => {
+    const cur = project.branding_effective?.sfx?.hook || {};
+    hookSfxOn.checked = Boolean(cur.enabled);
+    const match = sfxItems.find((x) => x.path === cur.path);
+    const customOpt = hookSfxSel.querySelector('option[value="__custom__"]');
+    if (cur.path && !match) {
+      if (!customOpt) hookSfxSel.append(el("option", { value: "__custom__", text: "File khusus: " + cur.path.split(/[\\/]/).pop() }));
+      hookSfxSel.value = "__custom__";
+    } else {
+      if (customOpt) customOpt.remove();
+      hookSfxSel.value = match ? match.id : "";
+    }
+    hookSfxPlay.disabled = !match;
+    const rec = sfxItems.find((x) => x.id === suggestedSfxId);
+    hookSfxRec.hidden = !rec || (cur.enabled && cur.path === rec.path);
+    if (rec) hookSfxRec.textContent = "Pakai SFX pasangan: " + rec.name;
+  };
+  const applyHookSfx = (patch) => {
+    const next = { enabled: false, path: "", ...(project.branding_effective?.sfx?.hook || {}), ...patch };
+    if (next.enabled && !next.path) { say(els.msg, false, "Pilih efek suara pembuka terlebih dahulu."); syncHookSfxUi(); return; }
+    project.branding_effective = { ...project.branding_effective, sfx: { ...(project.branding_effective?.sfx || {}), hook: next } };
+    saveBranding("sfx", { hook: next }, next.enabled ? "Efek suara pembuka aktif." : "Efek suara pembuka nonaktif.", "branding:sfx:hook");
+    syncHookSfxUi();
+  };
+  ctx.on(hookSfxOn, "change", () => applyHookSfx({ enabled: hookSfxOn.checked }));
+  ctx.on(hookSfxSel, "change", () => {
+    const val = hookSfxSel.value;
+    if (!val) { applyHookSfx({ enabled: false, path: "" }); return; }
+    const item = sfxItems.find((x) => x.id === val);
+    if (item) { applyHookSfx({ enabled: true, path: item.path }); playSfxPreview(item.url); }
+  });
+  ctx.on(hookSfxPlay, "click", () => {
+    const item = sfxItems.find((x) => x.id === hookSfxSel.value);
+    if (item) playSfxPreview(item.url);
+  });
+  ctx.on(hookSfxRec, "click", () => {
+    const item = sfxItems.find((x) => x.id === suggestedSfxId);
+    if (item) { applyHookSfx({ enabled: true, path: item.path }); playSfxPreview(item.url); }
+  });
+  loadSfxLibrary().then((list) => {
+    if (!ctx.alive) return;
+    sfxItems = list;
+    const groups = new Map();
+    for (const item of list) {
+      if (!groups.has(item.category_label)) groups.set(item.category_label, []);
+      groups.get(item.category_label).push(item);
+    }
+    const opts = [el("option", { value: "", text: "Tanpa suara" })];
+    for (const [label, arr] of groups) {
+      const grp = el("optgroup", { label });
+      for (const item of arr) grp.append(el("option", { value: item.id, text: item.name + " (" + item.duration + "s)" }));
+      opts.push(grp);
+    }
+    hookSfxSel.replaceChildren(...opts);
+    syncHookSfxUi();
+  }).catch(() => {});
   const hookInputs = [...r.querySelectorAll("[data-h]")];
-  const hookPresets = presetPicker("hook", (patch, preset) => { setHook(patch, undefined, "hook-preset:" + preset.name); fillHook(); }, ctx);
+  const hookPresets = presetPicker("hook", (patch, preset) => { suggestedSfxId = preset.recommended_sfx || ""; setHook(patch, undefined, "hook-preset:" + preset.name); fillHook(); }, ctx);
   els.hookpresets.append(hookPresets.root);
   fontPicker(ctx, $("[data-h=font]", r), () => hookStyle().font);
   const hookLabel = (key, v) => key === "tilt" ? v + " deg" : key === "duration" ? Number(v).toFixed(1) + "s" : key === "size" ? String(Math.round(v))
@@ -1750,6 +1901,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     }
     els.hshape.querySelectorAll("[data-shape]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.shape === s.shape)));
     hookAlign.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.align === s.align)));
+    syncHookSfxUi();
     counts();
   };
   ctx.on(els.hon, "change", () => setHook({ enabled: els.hon.checked }, els.hon.checked ? "Hook aktif untuk project ini." : "Hook nonaktif untuk project ini."));
@@ -1855,12 +2007,14 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     if (index < 0) { cap.replaceChildren(); return; }
     const event = events[index];
     const tcolor = event.color || null;
-    const line = el("span", { class: "line" + (s.animation === "rise" ? " a-rise" : s.animation === "fade" ? " a-fade" : s.animation === "bounce" ? " a-bounce" : "") });
+    const lineAnimClass = { rise: " a-rise", fade: " a-fade", bounce: " a-bounce", slide_left: " a-slide-left", slide_right: " a-slide-right", blur_in: " a-blur-in" }[s.animation] || "";
+    const line = el("span", { class: "line" + lineAnimClass });
+    const animSlug = String(s.animation || "none").replace(/_/g, "-");
     event.chunk.forEach((word, k) => {
       if (["type", "typewriter"].includes(s.animation) && k > event.index) return;
       const o = (s.words || {})[String(word.i)] || {};
       const active = k === event.index;
-      const span = el("span", { class: "w" + (active ? " on a-" + s.animation : ""), text: captionCase(word.w, o.case ?? s.case) });
+      const span = el("span", { class: "w" + (active ? " on a-" + animSlug : ""), text: captionCase(word.w, o.case ?? s.case) });
       span.style.color = o.color || (active ? s.active_color : tcolor || s.color);
       span.style.fontWeight = (o.bold ?? s.bold) ? "900" : "400";
       if (o.size) span.style.fontSize = o.size + "em";
@@ -2562,7 +2716,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   ctx.on(els.audfadeout, "click", () => addFadeKeys(false));
   ctx.on(els.audenvreset, "click", () => { clip.volume_keys = []; audioKey = -1; saveAudioKeys(); });
   ctx.on(els.audaddtrack, "click", () => { const next = tlBase(); if (next && tlAddTrack(next, "audio")) tlCommit(next, "track-add"); });
-  ctx.on(els.audopensfx, "click", () => { root.studio?.library?.("assets"); $("#tb-brand", r)?.click(); });
+  ctx.on(els.audopensfx, "click", () => { root.studio?.library?.("sfx"); });
   const tlAddTrack = (next, type) => {
     const track = TL.addTrack(next, type);
     if (typeof track === "string") { say(els.msg, false, track); return null; }
@@ -4164,7 +4318,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     const kind = b.dataset.add;
     if (kind === "detach-audio") { detachActiveAudio(); return; }
     if (kind === "audio-track") { const next = tlBase(); if (next && tlAddTrack(next, "audio")) tlCommit(next, "track-add"); return; }
-    if (kind === "sfx-panel") { root.studio?.library?.("assets"); $("#tb-brand", r)?.click(); return; }
+    if (kind === "sfx-panel") { root.studio?.library?.("sfx"); return; }
     const why = ovLimit(clip.overlays, kind), kept = outLen();
     if (why) { say(els.msg, false, why); return; }
     if (kind === "cutout") { await pickCutout(); return; }
@@ -4462,7 +4616,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     fillJob = "starting";
     fillLock(true);
     try {
-      const brand = fillBrandTab.flush();
+      const brand = flushBrandEditors();
       await save.flush();
       await brand;
       await save.flush();
@@ -4630,7 +4784,6 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     root.studio.els.assets.replaceChildren(assetTabs);
     root.studio.els.transcript.append($("#tp-words", r));
     root.studio.els.assets.append($("#tp-brand", r), $("#tp-ov", r));
-    const settingsButton = el("a", { class: "btn ghost small", href: "#/models", text: "Pengaturan" }); els.hacts.prepend(settingsButton);
     const goHook = el("button", { class: "btn small", type: "button", text: "Atur Gaya & Posisi Hook" });
     ctx.on(goHook, "click", () => selectTab("hook"));
     els.htext.closest(".tab").querySelector(".hint")?.after(goHook);
@@ -6831,29 +6984,29 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   // footer
   const doSave = async () => {
     say(els.msg, null, "Saving...");
-    const brand = fillBrandTab.flush();
+    const brand = flushBrandEditors();
     await save.flush();
     await brand;
     await save.flush();
     if (ctx.alive && els.msg.className === "msg") say(els.msg, true, "Saved.");
   };
-  ctx.on(els.dup, "click", async () => {
-    els.dup.disabled = true;
+  const doDup = async () => {
+    if (els.dup) els.dup.disabled = true;
     try {
       await save.flush();
       const copy = await ctx.api("/api/projects/" + pid + "/clips/" + cid + "/duplicate", { method: "POST" });
       location.hash = "#/p/" + pid + "/edit/" + copy.id;
     } catch (error) {
-      if (ctx.alive) { els.dup.disabled = false; say(els.msg, false, error.message); }
+      if (ctx.alive) { if (els.dup) els.dup.disabled = false; say(els.msg, false, error.message); }
     }
-  });
+  };
   ctx.on(els.render, "click", async () => {
     els.render.disabled = true;
     try {
       // Commit inline text/timing before opening the modal can move focus and enqueue another save.
       document.activeElement?.blur();
       if (wordsSaveError) saveWords();
-      const brand = fillBrandTab.flush();
+      const brand = flushBrandEditors();
       await save.flush();
       await brand;
       await save.flush();
@@ -6916,7 +7069,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   drawGuides();
   drawBrandNote();
   loadMark();
-  fillBrandTab(true);
+  syncBrandEditors(true);
   layout();
   fillOv();
   loadMedia();
@@ -6927,8 +7080,8 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     if (!els.wedit.hidden) placeWordPop();
     say(els.msg, null, "Ukuran panel diatur ulang.");
   };
-  ctx.on(els.saveNow, "click", doSave);
-  ctx.on(els.resetPanes, "click", resetPanes);
+  const saveKbd = els.saveNow?.querySelector("kbd");
+  if (saveKbd) saveKbd.textContent = shortcutText("save");
   const drawAnchor = () => { els.captionAnchor.textContent = clip.caption_anchor?.derived && !("position" in (project.style || {})) && !("position" in (clip.style || {})) ? "Posisi caption otomatis" : "Posisi caption mengikuti pengaturanmu"; };
   drawAnchor();
   let templates = [];
@@ -6950,7 +7103,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     say(els.layoutmsg, null, els.detectFaces.checked ? "Mencari wajah dan menyusun gambar..." : "Menerapkan layout...");
     try {
       await doSave();
-      if (failedSaves.size || !await fillBrandTab.flush()) throw new Error("Edit belum tersimpan. Simpan ulang sebelum menerapkan template.");
+      if (failedSaves.size || !await flushBrandEditors()) throw new Error("Edit belum tersimpan. Simpan ulang sebelum menerapkan template.");
       const data = await ctx.api("/api/projects/" + pid + "/clips/" + cid + "/template", { method: "POST", json: { id, detect_faces: els.detectFaces.checked } });
       if (!ctx.alive) return;
       const next = data.clip;
@@ -6968,14 +7121,14 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   };
   ctx.api("/api/layout-templates").then((data) => { if (ctx.alive) { templates = data.templates; drawTemplates(); } }).catch((error) => { if (ctx.alive) say(els.layoutmsg, false, templateError(error)); });
   applySelected.disabled = !clip.crop.template || !root.studio;
-  Header.cmds = { save: doSave, dup: () => els.dup.click(), snap: toggleSnap, fit: fitTl, panes: resetPanes };
+  Header.cmds = { save: doSave, dup: doDup, snap: toggleSnap, fit: fitTl, panes: resetPanes };
   Object.assign(Header.cmds, root.studio?.projectCommands);
   root.flush = async () => {
     document.activeElement?.blur();
     if (wordsSaveError) saveWords();
     await doSave();
     if (wordsSaveError) throw wordsSaveError;
-    if (failedSaves.size || !await fillBrandTab.flush()) throw new Error("Edit belum tersimpan. Simpan ulang sebelum pindah klip.");
+    if (failedSaves.size || !await flushBrandEditors()) throw new Error("Edit belum tersimpan. Simpan ulang sebelum pindah klip.");
   };
   Header.draw();
   Header.check("snap", snapOn);
