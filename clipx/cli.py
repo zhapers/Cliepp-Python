@@ -96,8 +96,18 @@ def command_run(args: argparse.Namespace) -> int:
 
 
 def command_app(args: argparse.Namespace) -> int:
-    from .desktop import main
-    return main()
+    try:
+        from .desktop import main
+        return main()
+    except Exception as error:
+        if sys.platform == "win32" and getattr(sys, "frozen", False):
+            import ctypes, traceback
+            detail = f"Gagal memuat modul desktop Cliepp:\n{error}\n\n{traceback.format_exc()[:800]}"
+            try:
+                ctypes.WinDLL("user32", use_last_error=True).MessageBoxW(None, detail, "Cliepp gagal dibuka", 0x00000010)
+            except Exception:
+                pass
+        raise
 
 
 def command_doctor(args: argparse.Namespace) -> int:
