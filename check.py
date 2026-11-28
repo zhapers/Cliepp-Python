@@ -4150,7 +4150,23 @@ def test_updater_portable():
             srv.server_close()
 
 
+def test_win10_compat():
+    from clipx import cli, desktop
+    print("Windows 10 compatibility checks")
+    if os.name == "nt":
+        check("webview2 detected on host", desktop.has_webview2_runtime() is True)
+    with tempfile.TemporaryDirectory() as directory:
+        env_dir = Path(directory)
+        with patch.dict(os.environ, {"WEBVIEW2_BROWSER_EXECUTABLE_FOLDER": str(env_dir)}):
+            check("webview2 accepts env dir", desktop.has_webview2_runtime() is True)
+    with patch.object(desktop, "has_webview2_runtime", return_value=False), \
+         patch("ctypes.WinDLL") as windll:
+        windll.return_value.MessageBoxW.return_value = 7  # IDNO
+        check("desktop main returns 1 cleanly when webview2 missing", desktop.main() == 1)
+
+
 def main() -> int:
+    test_win10_compat()
     test_updater_portable()
     test_whisper_models()
     test_timeline_followup()
