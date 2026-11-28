@@ -92,12 +92,13 @@ function ask({ title, text = "", input = false, value = "", ok = "OK", danger = 
 }
 function _inlineReleaseParts(text) {
   const parts = [];
-  const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const re = /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g;
   let last = 0, match;
   while ((match = re.exec(text)) !== null) {
     if (match.index > last) parts.push(text.slice(last, match.index));
     const tok = match[0];
     if (tok.startsWith("**")) parts.push(el("strong", { text: tok.slice(2, -2) }));
+    else if (tok.startsWith("*")) parts.push(el("em", { text: tok.slice(1, -1) }));
     else parts.push(el("code", { text: tok.slice(1, -1) }));
     last = re.lastIndex;
   }
