@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark">
 <title>Cliepp</title>
 <link rel="icon" href="/static/cliepp.ico">
-<link rel="stylesheet" href="/static/app.css?v=27">
+<link rel="stylesheet" href="/static/app.css?v=28">
 </head>
 <body>
 <!-- Icons: Bootstrap Icons (MIT), https://icons.getbootstrap.com/ - only the ones used, vendored for offline use. -->
@@ -906,6 +906,7 @@
       <button type="button" data-settings="transcript">Transkrip</button>
       <button type="button" data-settings="caption">Klip & Caption</button>
       <button type="button" data-settings="render">Render</button>
+      <button type="button" data-settings="storage">Penyimpanan</button>
       <button type="button" data-settings="display">Tampilan & Shortcut</button>
       <button type="button" data-settings="update">Pembaruan</button>
     </nav>
@@ -1067,6 +1068,120 @@
           <p class="hint">Bahasa transkrip dan terjemahan dipilih per project. Model yang diaktifkan otomatis digunakan pada analisis video atau transkripsi ulang berikutnya.</p>
         </div>
       </section>
+      <section class="stack models" data-settings-panel="storage" hidden>
+        <div class="st-legacy" data-el="stLegacyBanner" hidden>
+          <div class="stack" style="gap:4px">
+            <b>Data lama masih tersimpan di AppData</b>
+            <span class="hint mono" data-el="stLegacyPath"></span>
+            <span class="hint" data-el="stLegacyMeta"></span>
+            <p class="msg" data-el="stMigrateMsg" role="status" aria-live="polite"></p>
+          </div>
+          <button class="btn primary" type="button" data-el="stMigrateBtn">Pindahkan ke Data Utama</button>
+        </div>
+        <div class="stack models st-block">
+          <div class="gpu-row wh-head">
+            <div class="gpu-txt">
+              <h2 class="panel-t">Penyimpanan Data</h2>
+              <span class="hint">Simpan video sumber, project, model AI, cache, dan temp di drive pilihanmu agar tidak memenuhi sistem (C:).</span>
+            </div>
+            <div class="st-head-actions">
+              <span class="badge wh-now" data-el="stModeBadge">Memuat...</span>
+              <button class="btn small" type="button" data-el="stRefresh"><svg class="bi" aria-hidden="true"><use href="#bi-arrow-clockwise"/></svg>Muat ulang</button>
+            </div>
+          </div>
+          <div class="field">
+            <span class="label">Pilih drive cepat</span>
+            <div class="st-drives" data-el="stDrives" role="group" aria-label="Pilih drive"></div>
+          </div>
+          <div class="field">
+            <label for="st-datadir">Folder utama workspace <span class="opt">(kosong = otomatis ke drive non-sistem / mode portable)</span></label>
+            <div class="out-row">
+              <input class="input mono" id="st-datadir" data-el="stDataDir" spellcheck="false" placeholder="Contoh: D:\ClieppData">
+              <button class="btn" type="button" data-el="stDataBrowse">Pilih folder</button>
+              <button class="btn ghost" type="button" data-el="stDataReset">Otomatis</button>
+              <button class="btn primary" type="button" data-el="stDataSave">Simpan</button>
+            </div>
+          </div>
+          <details class="advanced">
+            <summary>Kustomisasi Per Folder (Lanjutan)</summary>
+            <div class="stack" style="margin-top:10px">
+              <div class="field">
+                <label for="st-projdir">Folder project permanen</label>
+                <div class="out-row">
+                  <input class="input mono" id="st-projdir" data-el="stProjectsDir" spellcheck="false" placeholder="Ikuti folder utama\projects">
+                  <button class="btn" type="button" data-el="stProjectsBrowse">Pilih folder</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="st-expdir">Folder salinan Export</label>
+                <div class="out-row">
+                  <input class="input mono" id="st-expdir" data-el="stExportsDir" spellcheck="false" placeholder="Kosong = hanya folder renders tiap project">
+                  <button class="btn" type="button" data-el="stExportsBrowse">Pilih folder</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="st-moddir">Folder model AI (Whisper &amp; Cutout)</label>
+                <div class="out-row">
+                  <input class="input mono" id="st-moddir" data-el="stModelsDir" spellcheck="false" placeholder="Ikuti folder utama\models">
+                  <button class="btn" type="button" data-el="stModelsBrowse">Pilih folder</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="st-cachedir">Folder cache sementara (thumbnail, filmstrip, waveform)</label>
+                <div class="out-row">
+                  <input class="input mono" id="st-cachedir" data-el="stCacheDir" spellcheck="false" placeholder="Ikuti folder utama\cache">
+                  <button class="btn" type="button" data-el="stCacheBrowse">Pilih folder</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="st-tempdir">Folder scratch sementara (download, ASR, update)</label>
+                <div class="out-row">
+                  <input class="input mono" id="st-tempdir" data-el="stTempDir" spellcheck="false" placeholder="Ikuti folder utama\temp">
+                  <button class="btn" type="button" data-el="stTempBrowse">Pilih folder</button>
+                </div>
+              </div>
+              <div class="bar">
+                <button class="btn ghost" type="button" data-el="stAdvReset">Ikuti Folder Utama</button>
+                <button class="btn primary" type="button" data-el="stAdvSave">Simpan Semua Folder</button>
+              </div>
+            </div>
+          </details>
+          <p class="msg" data-el="stMsg" role="status" aria-live="polite"></p>
+        </div>
+        <hr class="st-divider">
+        <div class="stack models st-block">
+          <div class="gpu-row wh-head">
+            <div class="gpu-txt">
+              <h2 class="panel-t">Peta Folder &amp; Penggunaan Disk</h2>
+              <span class="hint" data-el="stProjBreak">Memeriksa pemakaian penyimpanan...</span>
+            </div>
+            <div class="st-head-actions">
+              <span class="badge" data-el="stTotalBadge">-</span>
+              <span class="badge ok" data-el="stReclaimBadge" hidden>-</span>
+            </div>
+          </div>
+          <div class="st-rows" data-el="stFolderList"></div>
+        </div>
+        <hr class="st-divider">
+        <div class="stack models st-block">
+          <div>
+            <h2 class="panel-t">Bersihkan File Sisa &amp; Cache</h2>
+            <span class="hint">Menghapus file sementara dan aset cache yang bisa dibuat ulang tanpa menyentuh video sumber maupun render aktif.</span>
+          </div>
+          <div class="st-targets" data-el="stTargets">
+            <label class="st-target"><input type="checkbox" value="temp" checked><span class="stack" style="gap:2px"><b>File scratch temp</b><span class="hint">Sisa import, WAV ASR, file .part/.tmp</span></span></label>
+            <label class="st-target"><input type="checkbox" value="cache" checked><span class="stack" style="gap:2px"><b>Cache pratinjau &amp; SFX</b><span class="hint">Thumbnail, strip timeline, waveform, outro cache</span></span></label>
+            <label class="st-target"><input type="checkbox" value="orphan_cutouts" checked><span class="stack" style="gap:2px"><b>Cutout tak terpakai</b><span class="hint">File cutout lama yang sudah dihapus dari klip</span></span></label>
+            <label class="st-target"><input type="checkbox" value="orphan_renders" checked><span class="stack" style="gap:2px"><b>Render yatim</b><span class="hint">Sisa file render tanpa catatan di project</span></span></label>
+            <label class="st-target"><input type="checkbox" value="updates"><span class="stack" style="gap:2px"><b>Unduhan pembaruan</b><span class="hint">Arsip &amp; folder staging updater</span></span></label>
+            <label class="st-target" data-el="stLegacyCleanWrap" hidden><input type="checkbox" value="legacy_cache"><span class="stack" style="gap:2px"><b>Cache lama AppData</b><span class="hint">Sisa import/SFX di folder C:</span></span></label>
+          </div>
+          <div class="bar">
+            <button class="btn primary" type="button" data-el="stCleanBtn">Bersihkan Sekarang</button>
+          </div>
+          <p class="msg" data-el="stCleanMsg" role="status" aria-live="polite"></p>
+        </div>
+      </section>
       <section class="stack models" data-settings-panel="caption" hidden><h2 class="panel-t">Klip & Caption</h2><p class="hint">Jumlah dan durasi klip ditentukan di Beranda. Layout, caption, dan hook tersedia di inspector studio; cakupan gaya tetap bisa dipilih untuk klip atau seluruh project.</p><a class="btn" href="#/brand">Buka Brand Kit utama</a></section>
       <section class="stack models keyboard" aria-labelledby="keyboard-t" data-keyboard data-settings-panel="display" hidden>
         <div class="field" style="max-width:240px"><label for="ui-lang">Bahasa aplikasi</label><select class="input" id="ui-lang" data-el="uilang"><option value="en">English</option><option value="id">Indonesia</option></select></div>
@@ -1187,13 +1302,13 @@
   <div class="view"><header class="head"><h1>Brand Kit</h1><span class="sub">Logo, pembuka, dan penutup untuk semua klip. Project bisa memakai pengaturan sendiri.</span></header><div class="scroll"><div class="brand-kit" data-el="branding"></div><p class="msg" data-el="msg" aria-live="polite"></p></div></div>
 </template>
 
-<script src="/static/i18n-en.js?v=27"></script>
-<script src="/static/i18n.js?v=27"></script>
-<script src="/static/smooth-scroll.js?v=27"></script>
-<script src="/static/core.js?v=27"></script>
-<script src="/static/views.js?v=27"></script>
-<script src="/static/timeline.js?v=27"></script>
-<script src="/static/editor.js?v=27"></script>
-<script src="/static/app.js?v=27"></script>
+<script src="/static/i18n-en.js?v=28"></script>
+<script src="/static/i18n.js?v=28"></script>
+<script src="/static/smooth-scroll.js?v=28"></script>
+<script src="/static/core.js?v=28"></script>
+<script src="/static/views.js?v=28"></script>
+<script src="/static/timeline.js?v=28"></script>
+<script src="/static/editor.js?v=28"></script>
+<script src="/static/app.js?v=28"></script>
 </body>
 </html>

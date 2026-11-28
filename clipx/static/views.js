@@ -2253,6 +2253,7 @@ VIEWS.models = async (root, ctx) => {
       const dir = data && typeof data.output_dir === "string" ? data.output_dir : value;
       CONFIG = { ...CONFIG, output_dir: dir };
       els.outdir.value = dir;
+      loadStorage();
       say(els.outmsg, true, dir ? "Salinan hasil export disimpan ke " + dir + "." : "Hasil export hanya disimpan di folder project.");
     } catch (error) {
       if (ctx.alive) say(els.outmsg, false, error.message);
@@ -2628,4 +2629,219 @@ VIEWS.models = async (root, ctx) => {
       if (ctx.alive) say(els.whMsg, false, error.message);
     }
   });
+
+  // Storage & cleanup panel
+  let stState = null;
+  const ST_MODE = {
+    auto_non_system: "Otomatis · Non-C:",
+    custom: "Kustom",
+    portable: "Portable",
+    env: "Env Variable",
+    default: "Default Lokal",
+    isolated: "Terisolasi",
+  };
+  const ST_NAMES = {
+    projects: "Project & Video Sumber",
+    exports: "Salinan Hasil Export",
+    models_whisper: "Model Whisper AI",
+    models_vision: "Model Wajah & Cutout",
+    cache: "Cache Pratinjau & SFX",
+    temp: "Temp Scratch",
+    config: "Konfigurasi & Preset",
+  };
+  const ST_ROLES = {
+    permanent: "Permanen",
+    cache: "Cache",
+    temp: "Temp",
+    config: "Config",
+  };
+  const ST_ORDER = ["projects", "exports", "models_whisper", "models_vision", "cache", "temp", "config"];
+  const fmtBytes = (n) => n > 0 ? sizeText(n) : "0 B";
+  const pickDrivePath = (driveRoot) => (driveRoot.endsWith("\\") || driveRoot.endsWith("/") ? driveRoot : driveRoot + "\\") + "ClieppData";
+
+  const drawStorage = (st) => {
+    if (!st) return;
+    stState = st;
+    const sum = st.summary || {};
+    const cfg = st.config || {};
+    CONFIG = { ...CONFIG, storage: sum, output_dir: sum.exports_dir || "" };
+    if (document.activeElement !== els.outdir) els.outdir.value = sum.exports_dir || "";
+    els.stModeBadge.textContent = ST_MODE[st.mode] || st.mode || "Default";
+
+    if (document.activeElement !== els.stDataDir) els.stDataDir.value = cfg.data_dir || sum.data_dir || "";
+    if (document.activeElement !== els.stProjectsDir) els.stProjectsDir.value = cfg.projects_dir || "";
+    if (document.activeElement !== els.stExportsDir) els.stExportsDir.value = cfg.exports_dir || sum.exports_dir || "";
+    if (document.activeElement !== els.stModelsDir) els.stModelsDir.value = cfg.models_dir || "";
+    if (document.activeElement !== els.stCacheDir) els.stCacheDir.value = cfg.cache_dir || "";
+    if (document.activeElement !== els.stTempDir) els.stTempDir.value = cfg.temp_dir || "";
+
+    const curDataUpper = String(sum.data_dir || "").toUpperCase();
+    els.stDrives.replaceChildren(...(st.drives || []).map((d) => {
+      const active = curDataUpper.startsWith(String(d.root || "").toUpperCase());
+      const tag = d.recommended ? "Disarankan" : d.is_system ? "Sistem" : "";
+      const children = [
+        el("b", { text: d.letter }),
+        el("span", { text: sizeText(d.free_bytes) + " bebas" }),
+      ];
+      if (tag) children.push(el("span", { class: "st-dtag", text: tag }));
+      return el("button", {
+        type: "button",
+        class: "st-drive",
+        "data-drive-root": d.root,
+        "data-rec": String(Boolean(d.recommended)),
+        "aria-pressed": String(active),
+      }, ...children);
+    }));
+
+    const pb = st.project_breakdown || {};
+    els.stProjBreak.textContent = (pb.project_count || 0) + " project · Sumber " + fmtBytes(pb.sources_bytes || 0) + " · Render " + fmtBytes(pb.renders_bytes || 0) + " · Cutout " + fmtBytes(pb.cutouts_bytes || 0);
+    els.stTotalBadge.textContent = "Total: " + fmtBytes(st.total_bytes || 0);
+    if ((st.reclaimable_bytes || 0) > 0) {
+      els.stReclaimBadge.hidden = false;
+      els.stReclaimBadge.textContent = "Bisa dibersihkan: " + fmtBytes(st.reclaimable_bytes);
+    } else {
+      els.stReclaimBadge.hidden = true;
+    }
+
+    const folders = st.folders || {};
+    els.stFolderList.replaceChildren(...ST_ORDER.filter((k) => folders[k]).map((key) => {
+      const f = folders[key];
+      const pathText = f.path || (key === "exports" ? "Belum diatur (pakai folder project / saat export)" : "-");
+      const filesText = (f.file_count || 0) + " file";
+      return el("div", { class: "st-row" },
+        el("div", { class: "st-row-main" },
+          el("div", { class: "st-row-top" },
+            el("b", { text: ST_NAMES[key] || key }),
+            el("span", { class: "st-role", "data-role": f.persistence, text: ST_ROLES[f.persistence] || f.persistence })),
+          el("span", { class: "hint", text: f.description || "" }),
+          el("span", { class: "mono st-path", text: pathText })),
+        el("div", { class: "st-row-meta" },
+          el("b", { text: fmtBytes(f.bytes || 0) }),
+          el("span", { text: filesText })));
+    }));
+
+    const leg = st.legacy || {};
+    els.stLegacyBanner.hidden = !leg.exists;
+    els.stLegacyCleanWrap.hidden = !leg.exists;
+    if (leg.exists) {
+      els.stLegacyPath.textContent = leg.path || "";
+      els.stLegacyMeta.textContent = (leg.project_count || 0) + " project · " + fmtBytes(leg.bytes || 0) + " masih berada di folder lama.";
+    }
+  };
+
+  const loadStorage = async () => {
+    try {
+      const st = await ctx.api("/api/storage");
+      if (ctx.alive) drawStorage(st);
+    } catch (error) {
+      if (ctx.alive) say(els.stMsg, false, error.message);
+    }
+  };
+
+  const saveStorage = async (patch, successText) => {
+    els.stDataSave.disabled = els.stDataReset.disabled = els.stAdvSave.disabled = els.stAdvReset.disabled = true;
+    say(els.stMsg, null, "Menyimpan pengaturan penyimpanan...");
+    try {
+      const st = await ctx.api("/api/storage", { method: "PUT", json: patch });
+      if (!ctx.alive) return;
+      drawStorage(st);
+      loadWhisper();
+      say(els.stMsg, true, successText || "Lokasi penyimpanan diperbarui.");
+    } catch (error) {
+      if (ctx.alive) say(els.stMsg, false, error.message);
+    } finally {
+      if (ctx.alive) els.stDataSave.disabled = els.stDataReset.disabled = els.stAdvSave.disabled = els.stAdvReset.disabled = false;
+    }
+  };
+
+  const browseStorageInto = async (input) => {
+    try {
+      const path = await pickPath(ctx, "folder");
+      if (path && ctx.alive) input.value = path;
+    } catch (error) {
+      if (ctx.alive) say(els.stMsg, false, error.status === 404 ? "Dialog folder tidak tersedia. Ketik path folder lengkap." : error.message);
+    }
+  };
+
+  ctx.on(els.stRefresh, "click", loadStorage);
+  ctx.on(els.stDrives, "click", (event) => {
+    const btn = event.target.closest("[data-drive-root]");
+    if (!btn) return;
+    els.stDataDir.value = pickDrivePath(btn.dataset.driveRoot);
+    els.stDrives.querySelectorAll("[data-drive-root]").forEach((node) => node.setAttribute("aria-pressed", String(node === btn)));
+  });
+  ctx.on(els.stDataBrowse, "click", () => browseStorageInto(els.stDataDir));
+  ctx.on(els.stProjectsBrowse, "click", () => browseStorageInto(els.stProjectsDir));
+  ctx.on(els.stExportsBrowse, "click", () => browseStorageInto(els.stExportsDir));
+  ctx.on(els.stModelsBrowse, "click", () => browseStorageInto(els.stModelsDir));
+  ctx.on(els.stCacheBrowse, "click", () => browseStorageInto(els.stCacheDir));
+  ctx.on(els.stTempBrowse, "click", () => browseStorageInto(els.stTempDir));
+  ctx.on(els.stDataDir, "keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); saveStorage({ data_dir: els.stDataDir.value.trim() }); }
+  });
+  ctx.on(els.stDataSave, "click", () => saveStorage({ data_dir: els.stDataDir.value.trim() }));
+  ctx.on(els.stDataReset, "click", () => {
+    els.stDataDir.value = "";
+    saveStorage({ data_dir: "" }, "Lokasi data utama dikembalikan ke mode otomatis.");
+  });
+  ctx.on(els.stAdvSave, "click", () => saveStorage({
+    projects_dir: els.stProjectsDir.value.trim(),
+    exports_dir: els.stExportsDir.value.trim(),
+    models_dir: els.stModelsDir.value.trim(),
+    cache_dir: els.stCacheDir.value.trim(),
+    temp_dir: els.stTempDir.value.trim(),
+  }, "Pengaturan folder lanjutan tersimpan."));
+  ctx.on(els.stAdvReset, "click", () => {
+    els.stProjectsDir.value = els.stModelsDir.value = els.stCacheDir.value = els.stTempDir.value = "";
+    saveStorage({
+      projects_dir: "",
+      models_dir: "",
+      cache_dir: "",
+      temp_dir: "",
+    }, "Semua subfolder mengikuti folder utama.");
+  });
+  ctx.on(els.stCleanBtn, "click", async () => {
+    const targets = [...els.stTargets.querySelectorAll('input[type="checkbox"]:checked')].map((cb) => cb.value);
+    if (!targets.length) { say(els.stCleanMsg, false, "Pilih minimal satu kategori untuk dibersihkan."); return; }
+    els.stCleanBtn.disabled = true;
+    say(els.stCleanMsg, null, "Membersihkan file sisa & cache...");
+    try {
+      const res = await ctx.api("/api/storage/cleanup", { method: "POST", json: { targets } });
+      if (!ctx.alive) return;
+      if (res.storage) drawStorage(res.storage);
+      say(els.stCleanMsg, true, "Selesai: " + (res.removed_files || 0) + " file dihapus, hemat " + fmtBytes(res.freed_bytes || 0) + (res.skipped ? " (" + res.skipped + " dilewati)." : "."));
+    } catch (error) {
+      if (ctx.alive) say(els.stCleanMsg, false, error.message);
+    } finally {
+      if (ctx.alive) els.stCleanBtn.disabled = false;
+    }
+  });
+  ctx.on(els.stMigrateBtn, "click", async () => {
+    const leg = stState?.legacy || {};
+    const ok = await ask({
+      title: "Pindahkan Data Lama dari AppData?",
+      text: (leg.project_count || 0) + " project dan model AI (" + fmtBytes(leg.bytes || 0) + ") akan dipindahkan ke " + (stState?.summary?.data_dir || "folder utama baru") + ".",
+      ok: "Pindahkan Sekarang",
+    });
+    if (!ok || !ctx.alive) return;
+    els.stMigrateBtn.disabled = true;
+    say(els.stMigrateMsg, null, "Memindahkan project & model AI... Jangan tutup aplikasi.");
+    try {
+      const res = await ctx.api("/api/storage/migrate", { method: "POST", json: {} });
+      if (!ctx.alive) return;
+      if (res.storage) drawStorage(res.storage);
+      loadWhisper();
+      const errs = res.errors || [];
+      const summaryText = "Berhasil memindahkan " + (res.migrated_projects || 0) + " project dan " + (res.migrated_models || 0) + " model (" + fmtBytes(res.freed_bytes || 0) + " dibebaskan dari C:).";
+      say(els.stMigrateMsg, errs.length === 0, errs.length ? summaryText + " Sebagian gagal: " + errs[0] : summaryText);
+    } catch (error) {
+      if (ctx.alive) say(els.stMigrateMsg, false, error.message);
+    } finally {
+      if (ctx.alive) els.stMigrateBtn.disabled = false;
+    }
+  });
+  ctx.on(els.settingsNav, "click", (event) => {
+    if (event.target.closest('[data-settings="storage"]')) loadStorage();
+  });
+  loadStorage();
 };
