@@ -27,6 +27,10 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _LEGACY_DEFAULT_REPOS = {"zhapers/Cliepp-Python"}
 PREFS_FILE = "updater.json"
 STAGED_FILE = "staged.json"
+RUNTIME_HASH_FILE = "runtime-hash.txt"
+MANIFEST_ASSET = "update-manifest.json"
+APPLY_LOG_FILE = "apply.log"
+APPLY_ERROR_FILE = "apply-error.txt"
 _LOCK = threading.Lock()
 _LAST_CHECK: dict = {}
 
@@ -138,6 +142,24 @@ def _effective_token(explicit: str | None = None) -> str:
     return ""
 
 
+def _apply_log_path() -> Path:
+    return _updates_dir() / APPLY_LOG_FILE
+
+
+def _apply_error_path() -> Path:
+    return _updates_dir() / APPLY_ERROR_FILE
+
+
+def _read_apply_error() -> str:
+    path = _apply_error_path()
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()[:400]
+    except OSError:
+        return ""
+
+
 def _read_staged() -> dict | None:
     path = _staged_path()
     if not path.is_file():
@@ -145,7 +167,7 @@ def _read_staged() -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         src = Path(data.get("source_dir") or "")
-        if data.get("version") and (src / "Cliepp.exe").is_file() and is_newer(data["version"]):
+        if data.get("version") and (src / "Cliepp.exe").is_file() and (src / "_internal").is_dir() and is_newer(data["version"]):
             return data
     except (OSError, ValueError):
         pass
@@ -161,18 +183,78 @@ def _gh_get_json(url: str, token: str = "", timeout: int = 8) -> dict | list:
         return json.loads(resp.read().decode("utf-8", "replace"))
 
 
-def _pick_zip_asset(release: dict, use_api_asset: bool) -> dict | None:
-    assets = [a for a in (release.get("assets") or []) if isinstance(a, dict) and str(a.get("name") or "").lower().endswith(".zip")]
+def _local_runtime_hash() -> str:
+    if not is_frozen():
+        return ""
+    path = Path(sys.executable).resolve().parent / RUNTIME_HASH_FILE
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore").strip().lower()
+    except OSError:
+        return ""
+
+
+def _fetch_release_manifest(release: dict, token: str = "", timeout: int = 8) -> dict | None:
+    assets = [a for a in (release.get("assets") or []) if isinstance(a, dict) and str(a.get("name") or "").lower() == MANIFEST_ASSET]
     if not assets:
         return None
-    assets.sort(key=lambda a: ("portable" not in str(a.get("name", "")).lower(), str(a.get("name", "")).lower()))
     chosen = assets[0]
-    url = (chosen.get("url") if use_api_asset and chosen.get("url") else chosen.get("browser_download_url")) or ""
-    return {
-        "name": str(chosen.get("name") or ""),
-        "url": url,
-        "size": int(chosen.get("size") or 0),
-    }
+    url = (chosen.get("url") if token and chosen.get("url") else chosen.get("browser_download_url")) or ""
+    if not url:
+        return None
+    headers = {"User-Agent": f"Cliepp/{__version__}", "Accept": "application/octet-stream"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _pick_zip_asset(
+    release: dict,
+    use_api_asset: bool,
+    *,
+    prefer_patch: bool = False,
+    manifest: dict | None = None,
+) -> tuple[dict | None, str]:
+    assets = [a for a in (release.get("assets") or []) if isinstance(a, dict) and str(a.get("name") or "").lower().endswith(".zip")]
+    if not assets:
+        return None, "full"
+
+    def _info(chosen: dict) -> dict:
+        url = (chosen.get("url") if use_api_asset and chosen.get("url") else chosen.get("browser_download_url")) or ""
+        return {
+            "name": str(chosen.get("name") or ""),
+            "url": url,
+            "size": int(chosen.get("size") or 0),
+        }
+
+    if prefer_patch:
+        target_name = str((manifest or {}).get("update_asset") or "").strip().lower()
+        chosen = None
+        if target_name:
+            chosen = next((a for a in assets if str(a.get("name") or "").lower() == target_name), None)
+        if chosen is None:
+            chosen = next((a for a in assets if "update" in str(a.get("name") or "").lower()), None)
+        if chosen is not None:
+            return _info(chosen), "patch"
+
+    full_name = str((manifest or {}).get("full_asset") or "").strip().lower()
+    if full_name:
+        exact = next((a for a in assets if str(a.get("name") or "").lower() == full_name), None)
+        if exact is not None:
+            return _info(exact), "full"
+    assets.sort(key=lambda a: (
+        "update" in str(a.get("name", "")).lower(),
+        "portable" not in str(a.get("name", "")).lower(),
+        str(a.get("name", "")).lower(),
+    ))
+    return _info(assets[0]), "full"
 
 
 def status() -> dict:
@@ -188,6 +270,7 @@ def status() -> dict:
         "prefs": prefs,
         "staged": bool(staged),
         "staged_version": staged["version"] if staged else "",
+        "last_apply_error": _read_apply_error(),
     }
 
 
@@ -205,12 +288,14 @@ def check_update(repo: str | None = None, token: str | None = None, timeout: int
         "available": False,
         "staged": bool(staged),
         "staged_version": staged["version"] if staged else "",
+        "last_apply_error": _read_apply_error(),
         "release_name": "",
         "release_notes": "",
         "published_at": "",
         "asset_name": "",
         "asset_url": "",
         "asset_size": 0,
+        "update_kind": "full",
         "html_url": f"https://github.com/{target_repo}/releases",
         "repo": target_repo,
         "frozen": is_frozen(),
@@ -233,8 +318,11 @@ def check_update(repo: str | None = None, token: str | None = None, timeout: int
                 return {**base, "prefs": _public_prefs(_raw_prefs())}
         tag = str(release.get("tag_name") or "").strip()
         latest = re.sub(r"^v", "", tag, flags=re.I) or __version__
-        asset = _pick_zip_asset(release, bool(tok))
         available = bool(tag and is_newer(latest, __version__))
+        local_hash = _local_runtime_hash() if available else ""
+        manifest = _fetch_release_manifest(release, tok, timeout=timeout) if local_hash else None
+        prefer_patch = bool(manifest and local_hash and str(manifest.get("runtime_hash") or "").strip().lower() == local_hash)
+        asset, update_kind = _pick_zip_asset(release, bool(tok), prefer_patch=prefer_patch, manifest=manifest)
         base.update({
             "latest_version": latest,
             "available": available,
@@ -244,6 +332,7 @@ def check_update(repo: str | None = None, token: str | None = None, timeout: int
             "asset_name": asset["name"] if asset else "",
             "asset_url": asset["url"] if asset else "",
             "asset_size": asset["size"] if asset else 0,
+            "update_kind": update_kind,
             "html_url": str(release.get("html_url") or base["html_url"]),
         })
         save_prefs({"last_checked": now_iso})
@@ -281,6 +370,7 @@ def download_update(on_event=None, cancel=None) -> dict:
 
     updates_dir = _updates_dir()
     updates_dir.mkdir(parents=True, exist_ok=True)
+    _apply_error_path().unlink(missing_ok=True)
     zip_part = updates_dir / f"Cliepp-{version}.zip.part"
     zip_path = updates_dir / f"Cliepp-{version}.zip"
     stage_dir = updates_dir / f"stage-{version}"
@@ -331,18 +421,19 @@ def download_update(on_event=None, cancel=None) -> dict:
         zip_path.unlink(missing_ok=True)
 
     exe_match = next((p.parent for p in resolved_stage.rglob("Cliepp.exe") if p.is_file()), None)
-    if exe_match is None:
+    if exe_match is None or not (exe_match / "_internal").is_dir():
         shutil.rmtree(stage_dir, ignore_errors=True)
-        raise RuntimeError("Cliepp.exe tidak ditemukan di arsip pembaruan.")
+        raise RuntimeError("Cliepp.exe atau folder _internal tidak ditemukan di arsip pembaruan.")
 
     project._write_json(_staged_path(), {
         "version": version,
+        "update_kind": info.get("update_kind", "full"),
         "source_dir": str(exe_match.resolve()),
         "stage_dir": str(resolved_stage),
         "staged_at": datetime.now(timezone.utc).isoformat(),
     })
     with _LOCK:
-        _LAST_CHECK.update({"staged": True, "staged_version": version})
+        _LAST_CHECK.update({"staged": True, "staged_version": version, "last_apply_error": ""})
     emit({"stage": "done", "message": f"Pembaruan v{version} siap dipasang.", "progress": 1.0})
     return {"updated": True, "version": version, "staged": True}
 
@@ -352,7 +443,8 @@ def apply_staged_update(*, relaunch: bool = True) -> dict:
     if not staged:
         raise ValueError("Tidak ada pembaruan siap pasang.")
     source_dir = Path(staged["source_dir"])
-    if not (source_dir / "Cliepp.exe").is_file():
+    src_internal = source_dir / "_internal"
+    if not (source_dir / "Cliepp.exe").is_file() or not src_internal.is_dir():
         raise RuntimeError("Folder staging pembaruan tidak lengkap.")
     if not is_frozen() or sys.platform != "win32":
         return {
@@ -363,24 +455,81 @@ def apply_staged_update(*, relaunch: bool = True) -> dict:
         }
 
     target_dir = Path(sys.executable).resolve().parent
+    dst_internal = target_dir / "_internal"
     pid = os.getpid()
     stage_dir = Path(staged["stage_dir"])
     staged_file = _staged_path()
+    log_file = _apply_log_path()
+    err_file = _apply_error_path()
+    update_kind = str(staged.get("update_kind") or "full").lower()
 
     def _ps_quote(p: Path | str) -> str:
         return "'" + str(p).replace("'", "''") + "'"
 
+    if update_kind == "patch":
+        phase1_lines = [
+            f"if (Test-Path -LiteralPath {_ps_quote(src_internal / 'clipx')}) {{",
+            f"  & robocopy {_ps_quote(src_internal / 'clipx')} {_ps_quote(dst_internal / 'clipx')} /MIR /IS /IT /R:20 /W:1 /NP /LOG+:$log | Out-Null",
+            "  if ($LASTEXITCODE -ge 8) { $ok = $false; $errMsg = \"Gagal menyalin _internal\\\\clipx (kode $LASTEXITCODE).\" }",
+            "}",
+            f"if ($ok -and (Test-Path -LiteralPath {_ps_quote(src_internal / 'models')})) {{",
+            f"  & robocopy {_ps_quote(src_internal / 'models')} {_ps_quote(dst_internal / 'models')} /E /IS /IT /R:20 /W:1 /NP /LOG+:$log | Out-Null",
+            "  if ($LASTEXITCODE -ge 8) { $ok = $false; $errMsg = \"Gagal menyalin _internal\\\\models (kode $LASTEXITCODE).\" }",
+            "}",
+            f"if ($ok -and (Test-Path -LiteralPath {_ps_quote(src_internal / 'base_library.zip')})) {{",
+            f"  & robocopy {_ps_quote(src_internal)} {_ps_quote(dst_internal)} base_library.zip /IS /IT /R:20 /W:1 /NP /LOG+:$log | Out-Null",
+            "  if ($LASTEXITCODE -ge 8) { $ok = $false; $errMsg = \"Gagal menyalin base_library.zip (kode $LASTEXITCODE).\" }",
+            "}",
+        ]
+    else:
+        phase1_lines = [
+            f"& robocopy {_ps_quote(src_internal)} {_ps_quote(dst_internal)} /MIR /IS /IT /R:20 /W:1 /NP /LOG+:$log | Out-Null",
+            "if ($LASTEXITCODE -ge 8) { $ok = $false; $errMsg = \"Gagal menyalin folder _internal (kode $LASTEXITCODE).\" }",
+        ]
+
+    src_index = src_internal / "clipx" / "static" / "index.html"
+    dst_index = dst_internal / "clipx" / "static" / "index.html"
+    phase1_block = "\n".join(phase1_lines)
     relaunch_cmd = f"Start-Process -FilePath {_ps_quote(target_dir / 'Cliepp.exe')}\n" if relaunch else ""
-    # Wait via Win32 process handle until Cliepp.exe exits, mirror updated files while preserving data/ & portable.txt, then relaunch.
+
+    # Two-phase atomic apply: mirror _internal first and verify before replacing Cliepp.exe so version never outpaces app files.
     ps_script = (
         f"$pidToWait = {pid}\n"
+        f"$targetDir = {_ps_quote(target_dir)}\n"
+        f"$log = {_ps_quote(log_file)}\n"
+        f"$errFile = {_ps_quote(err_file)}\n"
         "$p = Get-Process -Id $pidToWait -ErrorAction SilentlyContinue\n"
         "if ($p) { try { $null = $p.WaitForExit(30000) } catch {} }\n"
-        "Start-Sleep -Milliseconds 300\n"
-        f"& robocopy {_ps_quote(source_dir)} {_ps_quote(target_dir)} /E /IS /IT /XD data updates /XF portable.txt .env /R:15 /W:1 | Out-Null\n"
-        "if ($LASTEXITCODE -lt 8) {\n"
+        "for ($i = 0; $i -lt 40; $i++) {\n"
+        "  $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { try { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($targetDir, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false } })\n"
+        "  if ($busy.Count -eq 0) { break }\n"
+        "  Start-Sleep -Milliseconds 200\n"
+        "}\n"
+        "Start-Sleep -Milliseconds 600\n"
+        "New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($log)) -Force -ErrorAction SilentlyContinue | Out-Null\n"
+        "Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue\n"
+        "Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue\n"
+        "$ok = $true\n"
+        "$errMsg = ''\n"
+        f"{phase1_block}\n"
+        f"if ($ok -and (Test-Path -LiteralPath {_ps_quote(src_index)})) {{\n"
+        f"  $dstIdx = Get-Item -LiteralPath {_ps_quote(dst_index)} -ErrorAction SilentlyContinue\n"
+        f"  $srcIdx = Get-Item -LiteralPath {_ps_quote(src_index)} -ErrorAction SilentlyContinue\n"
+        "  if (-not $dstIdx -or $dstIdx.Length -ne $srcIdx.Length) { $ok = $false; $errMsg = 'Verifikasi index.html setelah salin gagal.' }\n"
+        "}\n"
+        "if ($ok) {\n"
+        f"  & robocopy {_ps_quote(source_dir)} $targetDir /LEV:1 /IS /IT /XF portable.txt .env /R:20 /W:1 /NP /LOG+:$log | Out-Null\n"
+        "  if ($LASTEXITCODE -ge 8) { $ok = $false; $errMsg = \"Gagal menyalin Cliepp.exe (kode $LASTEXITCODE).\" }\n"
+        f"  $dstExe = Get-Item -LiteralPath {_ps_quote(target_dir / 'Cliepp.exe')} -ErrorAction SilentlyContinue\n"
+        f"  $srcExe = Get-Item -LiteralPath {_ps_quote(source_dir / 'Cliepp.exe')} -ErrorAction SilentlyContinue\n"
+        "  if (-not $dstExe -or $dstExe.Length -ne $srcExe.Length) { $ok = $false; $errMsg = 'Verifikasi Cliepp.exe setelah salin gagal.' }\n"
+        "}\n"
+        "if ($ok) {\n"
         f"  Remove-Item -LiteralPath {_ps_quote(staged_file)} -Force -ErrorAction SilentlyContinue\n"
         f"  Remove-Item -LiteralPath {_ps_quote(stage_dir)} -Recurse -Force -ErrorAction SilentlyContinue\n"
+        "} else {\n"
+        "  if (-not $errMsg) { $errMsg = 'Pembaruan gagal disalin.' }\n"
+        "  [IO.File]::WriteAllText($errFile, ($errMsg + ' Cek log: data\\\\updates\\\\apply.log'), [System.Text.UTF8Encoding]::new($false))\n"
         "}\n"
         f"{relaunch_cmd}"
     )
