@@ -13,6 +13,7 @@ import atexit
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import storage
 from .config import APP_DIR, ffmpeg
 from .media import CREATE_NO_WINDOW, Cancelled, VideoInfo, child_process
 
@@ -72,24 +73,28 @@ MODEL_URL = (
     "blaze_face_short_range/float16/latest/blaze_face_short_range.tflite"
 )
 MODEL_PATH = APP_DIR / "models" / "blaze_face_short_range.tflite"
+_DEFAULT_MODEL_PATH = MODEL_PATH
 
 
 def _model(timeout=30) -> Path:
-    bundled = Path(getattr(sys, "_MEIPASS", "")) / "models" / MODEL_PATH.name
+    model_path = MODEL_PATH if MODEL_PATH != _DEFAULT_MODEL_PATH else (
+        storage.vision_models_dir() / "blaze_face_short_range.tflite"
+    )
+    bundled = Path(getattr(sys, "_MEIPASS", "")) / "models" / model_path.name
     if bundled.is_file():
         return bundled
-    if not MODEL_PATH.exists():
+    if not model_path.exists():
         import urllib.request
 
-        MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
-        partial = MODEL_PATH.with_suffix(".part")
+        model_path.parent.mkdir(parents=True, exist_ok=True)
+        partial = model_path.with_suffix(".part")
         try:
             with urllib.request.urlopen(MODEL_URL, timeout=timeout) as response, partial.open("wb") as output:
                 shutil.copyfileobj(response, output)
-            os.replace(partial, MODEL_PATH)
+            os.replace(partial, model_path)
         finally:
             partial.unlink(missing_ok=True)
-    return MODEL_PATH
+    return model_path
 
 
 def _samples(video: Path, start: float, duration: float, height: int,

@@ -10,8 +10,11 @@ import subprocess
 import threading
 import urllib.request
 
+from . import storage
 from .config import APP_DIR, ffmpeg
 from .media import Cancelled, CREATE_NO_WINDOW, child_process
+
+_DEFAULT_APP_DIR = APP_DIR
 
 MODELS = {
     "quality": {"file": "u2netp.onnx", "size": 4574861,
@@ -28,7 +31,8 @@ _download_lock = threading.Lock()
 
 
 def model_path(model):
-    return APP_DIR / "models" / MODELS[model]["file"]
+    base = (APP_DIR / "models") if APP_DIR != _DEFAULT_APP_DIR else storage.vision_models_dir()
+    return base / MODELS[model]["file"]
 
 
 def models():

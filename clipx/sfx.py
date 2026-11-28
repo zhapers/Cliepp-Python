@@ -9,7 +9,7 @@ import wave
 
 import numpy as np
 
-from .config import APP_DIR
+from . import storage
 
 SAMPLE_RATE = 48_000
 PEAK_LINEAR = 0.84  # -1.5 dBFS headroom so main dialogue + SFX mix cleanly without clipping
@@ -184,7 +184,7 @@ def ensure_sfx(sfx_id: str) -> Path:
     meta = _SFX_BY_ID.get(sfx_id)
     if meta is None:
         raise ValueError(f"unknown builtin sfx: {sfx_id}")
-    sfx_dir = APP_DIR / "builtin-sfx"
+    sfx_dir = storage.sfx_cache_dir()
     sfx_dir.mkdir(parents=True, exist_ok=True)
     target = (sfx_dir / f"{sfx_id}_v1.wav").resolve()
     if target.is_file() and target.stat().st_size > 44:

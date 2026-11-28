@@ -18,9 +18,12 @@ import urllib.request
 import zipfile
 
 from . import __version__
+from . import storage
 from .config import APP_DIR
 from .media import CREATE_NO_WINDOW, Cancelled
 from . import project
+
+_DEFAULT_APP_DIR = APP_DIR
 
 DEFAULT_REPO = os.environ.get("CLIPX_GITHUB_REPO", "zhapers/Cliepp")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -40,7 +43,9 @@ def _prefs_path() -> Path:
 
 
 def _updates_dir() -> Path:
-    return APP_DIR / "updates"
+    if APP_DIR != _DEFAULT_APP_DIR:
+        return APP_DIR / "updates"
+    return storage.temp_subdir("updates")
 
 
 def _staged_path() -> Path:

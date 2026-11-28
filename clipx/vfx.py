@@ -102,8 +102,9 @@ def generated_outro(thumb: Path, outro: dict, size=(1080, 1920), *, channel="", 
     import os
     import subprocess
     import tempfile
+    from . import storage
     from .captions import ASS_HEADER, _escape, _hook_rectangle
-    from .config import APP_DIR, ffmpeg, validate_branding
+    from .config import ffmpeg, validate_branding
     from .media import CREATE_NO_WINDOW, Cancelled, child_process
     validate_branding({"outro": outro})
     if not thumb.is_file():
@@ -115,7 +116,7 @@ def generated_outro(thumb: Path, outro: dict, size=(1080, 1920), *, channel="", 
     w, h = size
     key = hashlib.sha256(json.dumps([str(thumb.resolve()), thumb.stat().st_mtime_ns,
         thumb.stat().st_size, size, name, text, cta, 1], sort_keys=True).encode()).hexdigest()[:24]
-    directory = APP_DIR / "generated-outros"
+    directory = storage.outro_cache_dir()
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / f"{key}.png"
     if target.is_file():

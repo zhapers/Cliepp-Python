@@ -17,6 +17,7 @@ import urllib.request
 from typing import Callable
 from urllib.parse import urlsplit
 
+from . import storage
 from .media import Cancelled, CREATE_NO_WINDOW, child_process
 from .config import ffmpeg
 
@@ -122,13 +123,13 @@ def _hf_hub_cache_dir(cache_dir: str = "") -> Path:
     custom = (cache_dir or "").strip()
     if custom:
         return Path(custom)
-    explicit = os.environ.get("HF_HUB_CACHE")
+    explicit = (os.environ.get("HF_HUB_CACHE") or "").strip()
     if explicit:
         return Path(explicit)
-    hf_home = os.environ.get("HF_HOME")
+    hf_home = (os.environ.get("HF_HOME") or "").strip()
     if hf_home:
         return Path(hf_home) / "hub"
-    return Path.home() / ".cache" / "huggingface" / "hub"
+    return storage.whisper_models_dir()
 
 
 def _builtin_models() -> dict[str, str]:
@@ -350,9 +351,8 @@ def download_whisper_model(source: str, on_progress: Progress | None = None, can
         except ImportError as error:
             raise RuntimeError("faster-whisper belum terpasang. Jalankan: pip install -r requirements.txt") from error
 
-        custom_dir = (cache_dir or "").strip()
-        if custom_dir:
-            Path(custom_dir).mkdir(parents=True, exist_ok=True)
+        effective_hub = _hf_hub_cache_dir(cache_dir)
+        effective_hub.mkdir(parents=True, exist_ok=True)
         total_bytes = max(1, int((info.get("size_mb") or 500) * 1_000_000))
         state = {"done": 0}
         state_lock = threading.Lock()
@@ -383,9 +383,8 @@ def download_whisper_model(source: str, on_progress: Progress | None = None, can
         dl_kwargs: dict = {
             "allow_patterns": _ALLOW_PATTERNS,
             "tqdm_class": _ProgressTqdm,
+            "cache_dir": str(effective_hub),
         }
-        if custom_dir:
-            dl_kwargs["cache_dir"] = custom_dir
         resolved = huggingface_hub.snapshot_download(repo_id, **dl_kwargs)
         check_cancel()
         if not (Path(resolved) / "model.bin").is_file():
@@ -437,7 +436,8 @@ def _extract_speech_wav(video: Path, cancel=None) -> Path | None:
     """Extract clean normalized 16 kHz mono WAV in a subprocess so PyAV video frames never enter Python RAM."""
     if not video.is_file():
         return None
-    fd, tmp = tempfile.mkstemp(prefix="clipx_asr_", suffix=".wav")
+    asr_dir = storage.temp_subdir("asr")
+    fd, tmp = tempfile.mkstemp(prefix="clipx_asr_", suffix=".wav", dir=str(asr_dir))
     os.close(fd)
     wav_path = Path(tmp)
     try:
@@ -579,7 +579,13 @@ def transcribe(
         else:
             temp_wav = _extract_speech_wav(video, cancel)
             audio_input = str(temp_wav) if temp_wav is not None else str(video)
-        download_root = (cache_dir or "").strip() or None
+        download_root = (cache_dir or "").strip() or (
+            str(storage.whisper_models_dir())
+            if not (os.environ.get("HF_HUB_CACHE") or "").strip() and not (os.environ.get("HF_HOME") or "").strip()
+            else None
+        )
+        if download_root:
+            Path(download_root).mkdir(parents=True, exist_ok=True)
         model = WhisperModel(model_source, device=device, compute_type=compute_type, download_root=download_root)
         transcribe_kwargs: dict = {
             "word_timestamps": True,
