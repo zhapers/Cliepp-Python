@@ -146,6 +146,42 @@ def load_keybindings() -> dict:
         return {}
 
 
+EDITOR_DEFAULTS = {
+    "autosave_enabled": True,
+    "autosave_mode": "changes",  # "changes" | "interval"
+    "autosave_changes": 1,       # 1..100
+    "autosave_minutes": 2,       # 1..60
+    "undo_limit": 100,           # 10..2000
+}
+
+
+def validate_editor_prefs(data) -> dict:
+    if not isinstance(data, dict) or set(data) - EDITOR_DEFAULTS.keys():
+        raise ValueError("unknown editor preference")
+    merged = {**EDITOR_DEFAULTS, **data}
+    if not isinstance(merged["autosave_enabled"], bool):
+        raise ValueError("autosave_enabled must be boolean")
+    if merged["autosave_mode"] not in {"changes", "interval"}:
+        raise ValueError("autosave_mode must be 'changes' or 'interval'")
+    for key, low, high in (
+        ("autosave_changes", 1, 100),
+        ("autosave_minutes", 1, 60),
+        ("undo_limit", 10, 2000),
+    ):
+        value = merged[key]
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise ValueError(f"{key} must be an integer between {low} and {high}")
+    return merged
+
+
+def load_editor_prefs() -> dict:
+    try:
+        data = json.loads((APP_DIR / "editor.json").read_text(encoding="utf-8"))
+        return validate_editor_prefs(data)
+    except (OSError, ValueError, UnicodeError):
+        return dict(EDITOR_DEFAULTS)
+
+
 def _branding_field(field: str, value, default) -> bool:
     if field in {"enabled", "path", "hex", "micro_zoom"}:
         return isinstance(value, type(default))
