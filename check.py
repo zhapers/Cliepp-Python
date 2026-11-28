@@ -4336,7 +4336,222 @@ def test_sfx_and_animations() -> None:
             check(f"hook anim ASS {hanim}", count > 0 and ",Hook," in path.read_text())
 
 
+def test_storage_architecture() -> None:
+    import hashlib
+    from fastapi.testclient import TestClient
+    from clipx import background, config, project, sfx, storage, web
+    print("Storage architecture, cleanup & migration")
+    with tempfile.TemporaryDirectory(prefix="clipx-storage-") as folder:
+        root = Path(folder)
+        cfg_dir = root / "config"
+        cfg_dir.mkdir(parents=True)
+        custom_data = root / "DriveD" / "ClieppData"
+        exports_dir = root / "DriveD" / "Exports"
+        orig_out_env = os.environ.get("CLIPX_OUTPUT_DIR")
+        orig_data_env = os.environ.get("CLIPX_DATA_DIR")
+        os.environ.pop("CLIPX_DATA_DIR", None)
+        try:
+            with patch.object(config, "APP_DIR", cfg_dir), \
+                 patch.object(config, "ENV_FILE", cfg_dir / ".env"), \
+                 patch.object(web, "APP_DIR", cfg_dir), \
+                 patch.object(background, "APP_DIR", cfg_dir), \
+                 TestClient(web.app, base_url="http://127.0.0.1") as client:
+                st0 = client.get("/api/storage")
+                check("storage GET 200", st0.status_code == 200)
+                body0 = st0.json()
+                check("storage folders roles present",
+                      body0["folders"]["config"]["persistence"] == "config"
+                      and body0["folders"]["projects"]["persistence"] == "permanent"
+                      and body0["folders"]["cache"]["persistence"] == "cache"
+                      and body0["folders"]["temp"]["persistence"] == "temp"
+                      and body0["folders"]["cache"]["cleanable"] is True
+                      and body0["folders"]["temp"]["cleanable"] is True
+                      and body0["folders"]["projects"]["cleanable"] is False)
+
+                # Reject invalid paths & unsafe overlap
+                check("storage rejects relative path",
+                      client.put("/api/storage", json={"data_dir": "relative\\dir"}).status_code == 400)
+                drive_root = "C:\\" if os.name == "nt" else "/"
+                check("storage rejects filesystem root",
+                      client.put("/api/storage", json={"data_dir": drive_root}).status_code == 400)
+                if os.name == "nt":
+                    check("storage rejects Windows system folder",
+                          client.put("/api/storage", json={"data_dir": r"C:\Windows\Cliepp"}).status_code == 400)
+                check("storage rejects cache enclosing projects",
+                      client.put("/api/storage", json={
+                          "projects_dir": str(root / "Shared" / "projects"),
+                          "cache_dir": str(root / "Shared"),
+                      }).status_code == 400)
+
+                # Save custom off-C style data_dir and exports_dir
+                upd = client.put("/api/storage", json={
+                    "data_dir": str(custom_data),
+                    "exports_dir": str(exports_dir),
+                })
+                check("storage PUT custom dirs ok",
+                      upd.status_code == 200
+                      and upd.json()["summary"]["data_dir"] == str(custom_data.resolve())
+                      and upd.json()["summary"]["projects_dir"] == str((custom_data / "projects").resolve())
+                      and upd.json()["summary"]["exports_dir"] == str(exports_dir.resolve())
+                      and (custom_data / "projects").is_dir()
+                      and (custom_data / "models").is_dir()
+                      and (custom_data / "cache").is_dir()
+                      and (custom_data / "temp").is_dir()
+                      and exports_dir.is_dir())
+                cfg_resp = client.get("/api/config").json()
+                check("config exposes storage summary",
+                      cfg_resp["storage"]["data_dir"] == str(custom_data.resolve())
+                      and cfg_resp["output_dir"] == str(exports_dir.resolve()))
+
+                # Built-in SFX & temp files go to cache / temp, never config_dir
+                wav = sfx.ensure_sfx("whoosh_fast")
+                check("sfx stored under cache_dir", wav.is_file() and wav.is_relative_to((custom_data / "cache").resolve()))
+                asr_sub = storage.temp_subdir("asr")
+                (asr_sub / "clipx_asr_stale.wav").write_bytes(b"wavdata")
+
+                # Populate synthetic project with kept vs orphan artifacts
+                pid, cid, rid = "abc123def456", "clip11223344", "rend11223344"
+                p_dir = storage.projects_dir() / pid
+                c_dir = project.cache_dir(pid)
+                (p_dir / "renders").mkdir(parents=True)
+                (p_dir / "cutouts").mkdir(parents=True)
+                (c_dir / "thumbs").mkdir(parents=True)
+                src_file = p_dir / "source.mp4"
+                src_file.write_bytes(b"source-video-bytes")
+                kept_render = p_dir / "renders" / "kept.mp4"
+                kept_render.write_bytes(b"kept-render")
+                orphan_mkv = p_dir / "renders" / "orphan.mkv"
+                orphan_mkv.write_bytes(b"orphan-mkv")
+                partial_render = p_dir / "renders" / "work.partial.mp4"
+                partial_render.write_bytes(b"partial")
+                used_cutout = (p_dir / "cutouts" / "used.webm").resolve()
+                used_cutout.write_bytes(b"used-cutout")
+                unused_cutout = p_dir / "cutouts" / "unused.webm"
+                unused_cutout.write_bytes(b"unused-cutout")
+                partial_cutout = p_dir / "cutouts" / "wip.partial.webm"
+                partial_cutout.write_bytes(b"partial-cutout")
+                cutout_log = p_dir / "cutouts" / "wip.log"
+                cutout_log.write_bytes(b"log")
+                st_r = kept_render.stat()
+                r_key = hashlib.sha256(f"{kept_render.resolve()}:{st_r.st_mtime_ns}:{st_r.st_size}".encode()).hexdigest()[:24]
+                kept_rthumb = c_dir / "thumbs" / f"render-{r_key}.jpg"
+                kept_rthumb.write_bytes(b"jpg")
+                stale_rthumb = c_dir / "thumbs" / "render-000000000000000000000000.jpg"
+                stale_rthumb.write_bytes(b"stale")
+                clip_thumb = c_dir / "thumbs" / f"{cid}-0.jpg"
+                clip_thumb.write_bytes(b"thumb")
+                orphan_proj_cache = storage.cache_dir() / "projects" / "deadbeef9999" / "thumbs"
+                orphan_proj_cache.mkdir(parents=True)
+                (orphan_proj_cache / "x.jpg").write_bytes(b"orphan-proj")
+                old_import = storage.temp_subdir("imports") / "oldjob99"
+                old_import.mkdir(parents=True)
+                (old_import / "video.part").write_bytes(b"part")
+
+                project._write_json(p_dir / "project.json", {
+                    "id": pid, "name": "Storage QA", "created": "2026-01-01", "updated": "2026-01-01",
+                    "status": "ready", "error": "",
+                    "source": {"path": str(src_file.resolve()), "original": "source.mp4", "owned": True,
+                               "duration": 10, "width": 640, "height": 360},
+                    "language": "id", "languages": ["id"], "options": {}, "style": {},
+                    "clips": [{"id": cid, "start": 0, "end": 5, "title": "C1",
+                               "overlays": [{"id": "ov1", "kind": "video", "path": str(used_cutout)}]}],
+                    "renders": [{"id": rid, "clip_id": cid, "file": "renders/kept.mp4", "format": "9:16", "lang": "id"}],
+                })
+
+                # Active job guard: reject storage switch and skip active temp/cache during cleanup
+                active_import = storage.temp_subdir("imports") / "activejob1"
+                active_import.mkdir(parents=True)
+                (active_import / "live.part").write_bytes(b"live")
+                dummy_job = web.Job("activejob1", "import", pid, status="running")
+                web.JOBS["activejob1"] = dummy_job
+                try:
+                    check("storage PUT rejects switch during active job",
+                          client.put("/api/storage", json={"data_dir": str(root / "Other")}).status_code == 409)
+                    check("cleanup preserves active job temp & cache",
+                          client.post("/api/storage/cleanup", json={"targets": ["temp", "cache"]}).status_code == 200
+                          and (active_import / "live.part").is_file()
+                          and clip_thumb.is_file()
+                          and not (asr_sub / "clipx_asr_stale.wav").exists()
+                          and not old_import.exists())
+                finally:
+                    web.JOBS.pop("activejob1", None)
+
+                # Full cleanup sweeps orphan cutouts/renders/cache/temp while preserving live data
+                clean = client.post("/api/storage/cleanup", json={
+                    "targets": ["temp", "cache", "orphan_cutouts", "orphan_renders"],
+                })
+                check("cleanup full succeeds and preserves referenced files",
+                      clean.status_code == 200
+                      and clean.json()["freed_bytes"] > 0
+                      and src_file.is_file()
+                      and kept_render.is_file()
+                      and used_cutout.is_file()
+                      and not orphan_mkv.exists()
+                      and not partial_render.exists()
+                      and not unused_cutout.exists()
+                      and not partial_cutout.exists()
+                      and not cutout_log.exists()
+                      and not stale_rthumb.exists()
+                      and not orphan_proj_cache.parent.exists()
+                      and not wav.exists())
+
+                # Legacy AppData migration -> custom data_dir
+                leg_pid = "leg123456789"
+                leg_dir = cfg_dir / "projects" / leg_pid
+                (leg_dir / "cutouts").mkdir(parents=True)
+                (leg_dir / "thumbs").mkdir(parents=True)
+                leg_src = leg_dir / "source.mp4"
+                leg_src.write_bytes(b"legacy-source-bytes")
+                leg_cut = leg_dir / "cutouts" / "cut1.webm"
+                leg_cut.write_bytes(b"legacy-cutout-bytes")
+                (leg_dir / "thumbs" / "skip-me.jpg").write_bytes(b"thumb")
+                project._write_json(leg_dir / "project.json", {
+                    "id": leg_pid, "name": "Legacy Project", "created": "2026-01-01", "updated": "2026-01-02",
+                    "status": "ready", "error": "",
+                    "source": {"path": str(leg_src.resolve()), "original": "old.mp4", "owned": True,
+                               "duration": 8, "width": 640, "height": 360},
+                    "language": "id", "languages": ["id"], "options": {}, "style": {},
+                    "clips": [{"id": "legclip1", "start": 0, "end": 4, "title": "LC",
+                               "overlays": [{"id": "ovleg", "kind": "video", "path": str(leg_cut.resolve())}]}],
+                    "renders": [],
+                })
+                (cfg_dir / "models").mkdir(parents=True)
+                (cfg_dir / "models" / "u2netp.onnx").write_bytes(b"onnx-weights")
+                (cfg_dir / "builtin-sfx").mkdir(parents=True)
+                (cfg_dir / "builtin-sfx" / "old.wav").write_bytes(b"old-sfx")
+
+                pre_mig = client.get("/api/storage").json()
+                check("legacy AppData detected", pre_mig["legacy"]["exists"] is True and pre_mig["legacy"]["project_count"] == 1)
+
+                mig = client.post("/api/storage/migrate", json={})
+                check("migrate moves projects and models cleanly",
+                      mig.status_code == 200
+                      and mig.json()["migrated_projects"] == 1
+                      and mig.json()["migrated_models"] == 1
+                      and not mig.json()["errors"]
+                      and not leg_dir.exists()
+                      and not (cfg_dir / "builtin-sfx").exists()
+                      and (custom_data / "models" / "vision" / "u2netp.onnx").read_bytes() == b"onnx-weights"
+                      and not (custom_data / "projects" / leg_pid / "thumbs").exists())
+                migrated_proj = project.load(leg_pid)
+                check("migrate rewrites owned source & cutout paths",
+                      migrated_proj["source"]["path"] == str((custom_data / "projects" / leg_pid / "source.mp4").resolve())
+                      and migrated_proj["clips"][0]["overlays"][0]["path"] == str((custom_data / "projects" / leg_pid / "cutouts" / "cut1.webm").resolve()))
+                listed_ids = {p["id"] for p in client.get("/api/projects").json()}
+                check("migrated project visible via /api/projects", {pid, leg_pid} <= listed_ids)
+        finally:
+            if orig_out_env is None:
+                os.environ.pop("CLIPX_OUTPUT_DIR", None)
+            else:
+                os.environ["CLIPX_OUTPUT_DIR"] = orig_out_env
+            if orig_data_env is None:
+                os.environ.pop("CLIPX_DATA_DIR", None)
+            else:
+                os.environ["CLIPX_DATA_DIR"] = orig_data_env
+
+
 def main() -> int:
+    test_storage_architecture()
     test_sfx_and_animations()
     test_editor_prefs()
     test_win10_compat()
