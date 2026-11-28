@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark">
 <title>Cliepp</title>
 <link rel="icon" href="/static/cliepp.ico">
-<link rel="stylesheet" href="/static/app.css?v=21">
+<link rel="stylesheet" href="/static/app.css?v=25">
 </head>
 <body>
 <!-- Icons: Bootstrap Icons (MIT), https://icons.getbootstrap.com/ - only the ones used, vendored for offline use. -->
@@ -66,6 +66,20 @@
 <div class="app">
   <header class="topbar">
     <a class="brand" href="#/new" aria-label="Cliepp, Beranda"><img class="mark" src="/static/cliepp.png" alt="" aria-hidden="true">Cliepp</a>
+    <div class="menu studio-nav-menu" id="studio-nav-menu">
+      <button class="studio-menu-btn" type="button" data-menu aria-haspopup="menu" aria-expanded="false" aria-label="Menu navigasi" title="Menu halaman">
+        <img class="mark" src="/static/cliepp.png" alt="" aria-hidden="true">
+        <span>Menu</span>
+        <svg class="bi" aria-hidden="true"><use href="#bi-chevron-down"/></svg>
+      </button>
+      <div class="menu-pop" role="menu" aria-label="Menu navigasi" hidden>
+        <button type="button" role="menuitem" data-href="#/new">Beranda</button>
+        <button type="button" role="menuitem" data-href="#/gallery">Hasil Export</button>
+        <button type="button" role="menuitem" data-href="#/brand">Brand Kit</button>
+        <hr>
+        <button type="button" role="menuitem" data-href="#/models">Pengaturan</button>
+      </div>
+    </div>
     <nav class="tb-links" aria-label="Halaman">
       <a href="#/new" data-nav="new">Beranda</a>
       <a href="#/gallery" data-nav="gallery">Hasil Export</a>
@@ -95,60 +109,61 @@
 
 <template id="t-new">
   <div class="view">
-    <header class="head"><h1>Beranda</h1><span class="sub">Video panjang jadi klip siap dibagikan.</span></header>
+    <header class="head"><h1>Beranda</h1><span class="sub">Ubah video panjang jadi klip vertikal siap tayang.</span></header>
     <div class="scroll">
-      <section class="welcome" data-el="welcome" hidden><h2>Mulai dari momen terbaikmu</h2><p>Masukkan API Key AI untuk mencari momen menarik secara otomatis. Pilih layanan AI milikmu; video asli tetap tersimpan di komputer.</p><button class="btn primary" type="button" data-el="openkey">Masukkan API Key AI</button></section>
-      <div class="new-grid">
-        <section class="panel pad" aria-labelledby="src-title">
-          <h2 class="panel-t" id="src-title">Pilih video</h2>
-          <div class="drop" data-el="drop">
-            <div class="glyph" aria-hidden="true"><i></i><i></i><i></i></div>
-            <strong>Tarik video ke sini</strong>
-            <span class="hint">mp4, mov, mkv, webm</span>
-            <button class="btn" type="button" data-el="choose">Pilih file</button>
-            <input type="file" accept="video/*" data-el="file" hidden aria-label="Video file">
-          </div>
-          <div class="or">atau pakai tautan YouTube</div>
-          <form class="stack" data-el="urlform">
-            <div class="field"><label for="url">Tautan video</label>
-              <div class="url-row">
-                <input class="input" id="url" type="url" required placeholder="https://www.youtube.com/watch?v=..." spellcheck="false">
-                 <button class="btn" type="submit" data-el="fetch">Ambil video</button>
-              </div>
-              <span class="hint">Cari bagian terbaik juga mengunduh video ini otomatis. Gunakan Ambil video jika ingin mengunduh lebih dulu.</span>
-            </div>
-          </form>
-          <div style="height:14px"></div>
-          <p class="msg" data-el="srcmsg" aria-live="polite"></p>
-          <div class="picked" data-el="picked" hidden>
-            <img alt="" data-el="pthumb">
-            <div><b data-el="pname"></b><span class="hint" data-el="pmeta"></span></div>
-            <button class="btn ghost small" type="button" data-el="pclear">Ganti video</button>
-          </div>
+      <div class="home-shell">
+        <section class="setup-bar" data-el="welcome" hidden>
+          <div class="setup-txt"><b>AI belum terhubung</b><p>Masukkan API Key AI agar analisis momen berjalan otomatis. Video asli tetap di komputer Anda.</p></div>
+          <button class="btn primary small" type="button" data-el="openkey">Masukkan API Key AI</button>
         </section>
-
-        <form class="panel pad stack" data-el="opts" aria-labelledby="opt-title">
-          <h2 class="panel-t" id="opt-title">Cari bagian terbaik</h2>
-          <div class="field"><label for="count">Jumlah klip</label><input class="input" id="count" type="number" min="1" max="30" value="5"></div>
-          <div class="field"><span class="label">Layout awal</span><div class="layout-tiles" data-el="homeTemplates" aria-label="Layout awal"></div><span class="hint">Pilih susunan bingkai 9:16 (seperti posisi webcam dan layar) yang otomatis dipakai setelah klip dibuat. Tetap bisa diubah per klip di Studio.</span></div>
-          <details class="advanced"><summary>Opsi Tambahan</summary><div class="stack">
-          <div class="field"><label for="direction">Momen yang dicari <span class="opt">(boleh kosong)</span></label><textarea class="input" id="direction" maxlength="12000" placeholder="Contoh: cerita paling lucu atau tips yang bisa langsung dicoba"></textarea></div>
-          <div class="field"><label for="cookies">Cookies.txt <span class="opt">(opsional, untuk video terbatas)</span></label><div class="url-row"><input class="input mono" id="cookies" type="text" placeholder="Lokasi cookies.txt" spellcheck="false"><button class="btn" type="button" data-el="pickcookies">Pilih file</button></div></div>
-          <div class="row"><div class="field"><label for="minsec">Min detik</label><input class="input" id="minsec" type="number" min="1" max="600" value="30"></div><div class="field"><label for="maxsec">Max detik</label><input class="input" id="maxsec" type="number" min="1" max="600" value="90"></div></div>
-          <div class="field"><label for="titlelang">Bahasa judul <span class="opt">(kosong = mengikuti video)</span></label>
-            <input class="input" id="titlelang" type="text" maxlength="40" placeholder="e.g. English, Indonesian">
-          </div>
-          <div class="field"><label for="srtpath">Transkrip (.srt) <span class="opt">(opsional, pakai teks yang sudah ada)</span></label>
-            <div class="url-row">
-              <input class="input mono" id="srtpath" data-el="srtpath" type="text" placeholder="path to subtitles.srt" spellcheck="false">
-               <button class="btn" type="button" data-el="picksrt">Pilih file</button>
+        <section class="home-studio" aria-labelledby="src-title">
+          <div class="home-source">
+            <h2 class="sr" id="src-title">Pilih sumber video</h2>
+            <div class="drop" data-el="drop">
+              <span class="drop-ico" aria-hidden="true"><svg class="bi"><use href="#bi-film"/></svg></span>
+              <strong>Tarik video ke sini</strong>
+              <span class="hint">MP4, MOV, MKV, WEBM</span>
+              <button class="btn" type="button" data-el="choose">Pilih file</button>
+              <input type="file" accept="video/*" data-el="file" hidden aria-label="Video file">
             </div>
+            <div class="picked" data-el="picked" hidden>
+              <img alt="" data-el="pthumb">
+              <div><b data-el="pname"></b><span class="hint" data-el="pmeta"></span></div>
+              <button class="btn ghost small" type="button" data-el="pclear">Ganti video</button>
+            </div>
+            <div class="or">atau tempel tautan YouTube</div>
+            <form class="home-url" data-el="urlform">
+              <div class="url-row">
+                <input class="input" id="url" type="url" required placeholder="https://www.youtube.com/watch?v=..." spellcheck="false" aria-label="Tautan video">
+                <button class="btn ghost" type="submit" data-el="fetch" title="Unduh video lebih dulu sebelum analisis">Unduh dulu</button>
+              </div>
+              <span class="hint">Klik Cari Momen langsung untuk unduh &amp; analisis otomatis, atau unduh dulu jika perlu pratinjau.</span>
+            </form>
+            <p class="msg" data-el="srcmsg" aria-live="polite"></p>
           </div>
-          </div></details>
-          <div class="warn" data-el="keywarn" hidden>AI belum siap. Gunakan tombol Masukkan API Key AI di atas.</div>
-          <button class="btn primary" type="submit" data-el="analyze" disabled>Cari Momen Viral</button>
-          <p class="msg" data-el="optmsg" aria-live="polite"></p>
-        </form>
+          <form class="home-opts" data-el="opts" aria-labelledby="opt-title">
+            <span class="sr" id="opt-title">Pengaturan analisis klip</span>
+            <div class="home-bar">
+              <label class="home-pill" for="count"><span>Klip</span><input class="input home-num" id="count" type="number" min="1" max="30" value="5"></label>
+              <button class="btn home-toggle" type="button" data-el="layoutToggle" aria-expanded="false" aria-controls="home-layout-drawer"><span class="home-lay-mini" data-el="layoutMini" aria-hidden="true"></span><span>Layout: <b data-el="layoutName">Otomatis</b></span><svg class="bi" aria-hidden="true"><use href="#bi-chevron-down"/></svg></button>
+              <button class="btn ghost home-toggle" type="button" data-el="advToggle" aria-expanded="false" aria-controls="home-adv-drawer"><span>Opsi lanjutan</span><svg class="bi" aria-hidden="true"><use href="#bi-chevron-down"/></svg></button>
+              <button class="btn primary home-go" type="submit" data-el="analyze" disabled>Cari Momen</button>
+            </div>
+            <div class="home-drawer" id="home-layout-drawer" data-el="layoutDrawer" hidden>
+              <div class="home-drawer-head"><span>Layout awal 9:16</span><span class="hint">Bisa diubah per klip di Studio</span></div>
+              <div class="layout-tiles home-ltiles" data-el="homeTemplates" aria-label="Layout awal"></div>
+            </div>
+            <div class="home-drawer home-adv" id="home-adv-drawer" data-el="advDrawer" hidden>
+              <div class="field"><label for="direction">Momen yang dicari <span class="opt">(boleh kosong)</span></label><textarea class="input" id="direction" maxlength="12000" placeholder="Contoh: cerita paling lucu atau tips yang bisa langsung dicoba"></textarea></div>
+              <div class="row"><div class="field"><label for="minsec">Min detik</label><input class="input" id="minsec" type="number" min="1" max="600" value="30"></div><div class="field"><label for="maxsec">Max detik</label><input class="input" id="maxsec" type="number" min="1" max="600" value="90"></div></div>
+              <div class="field"><label for="titlelang">Bahasa judul <span class="opt">(kosong = mengikuti video)</span></label><input class="input" id="titlelang" type="text" maxlength="40" placeholder="e.g. English, Indonesian"></div>
+              <div class="field"><label for="cookies">Cookies.txt <span class="opt">(opsional, untuk video terbatas)</span></label><div class="url-row"><input class="input mono" id="cookies" type="text" placeholder="Lokasi cookies.txt" spellcheck="false"><button class="btn" type="button" data-el="pickcookies">Pilih file</button></div></div>
+              <div class="field"><label for="srtpath">Transkrip (.srt) <span class="opt">(opsional, pakai teks yang sudah ada)</span></label><div class="url-row"><input class="input mono" id="srtpath" data-el="srtpath" type="text" placeholder="path to subtitles.srt" spellcheck="false"><button class="btn" type="button" data-el="picksrt">Pilih file</button></div></div>
+            </div>
+            <div class="warn" data-el="keywarn" hidden>AI belum siap. Gunakan tombol Masukkan API Key AI di atas.</div>
+            <p class="msg" data-el="optmsg" aria-live="polite"></p>
+          </form>
+        </section>
       </div>
       <section class="home-history" data-el="history"><div class="section-t"><h2>Project Saya</h2><span class="hint" data-el="count"></span></div><p class="msg" data-el="historymsg" aria-live="polite"></p><div class="pgrid" data-el="grid"></div></section>
     </div>
@@ -163,10 +178,12 @@
           <button type="button" role="tab" id="studio-clips-tab" aria-controls="studio-clips" aria-selected="true" data-library="clips" title="Daftar klip"><svg class="bi" aria-hidden="true"><use href="#bi-film"/></svg><span>Klip</span></button>
           <button type="button" role="tab" id="studio-transcript-tab" aria-controls="studio-transcript" aria-selected="false" tabindex="-1" data-library="transcript" title="Transkrip dan typo AI"><svg class="bi" aria-hidden="true"><use href="#bi-chat-left-text"/></svg><span>Transkrip</span></button>
           <button type="button" role="tab" id="studio-assets-tab" aria-controls="studio-assets" aria-selected="false" tabindex="-1" data-library="assets" title="Brand dan stiker"><svg class="bi" aria-hidden="true"><use href="#bi-brush"/></svg><span>Aset</span></button>
+          <button type="button" role="tab" id="studio-sfx-tab" aria-controls="studio-sfx" aria-selected="false" tabindex="-1" data-library="sfx" title="Efek suara (SFX)"><svg class="bi" aria-hidden="true"><use href="#bi-soundwave"/></svg><span>SFX</span></button>
         </div>
         <div class="studio-collection" id="studio-clips" role="tabpanel" aria-labelledby="studio-clips-tab" data-el="collection"></div>
         <div class="studio-transcript" id="studio-transcript" role="tabpanel" aria-labelledby="studio-transcript-tab" data-el="transcript" hidden></div>
         <div class="studio-assets" id="studio-assets" role="tabpanel" aria-labelledby="studio-assets-tab" data-el="assets" hidden></div>
+        <div class="studio-sfx" id="studio-sfx" role="tabpanel" aria-labelledby="studio-sfx-tab" data-el="sfx" hidden></div>
       </aside>
       <div class="studio-editor" data-el="workspace"><div class="empty"><b>Pilih klip untuk mulai</b>Daftar klip dan proses pencarian ada di kiri.</div></div>
     </div>
@@ -250,20 +267,28 @@
   <div class="view">
     <!-- moved into the top bar on mount -->
     <div class="tb-title" data-el="hmid">
-      <a class="ibtn" data-el="back" href="#/new" aria-label="Kembali ke Beranda" title="Kembali ke Beranda"><svg class="bi" aria-hidden="true"><use href="#bi-chevron-left"/></svg></a>
-      <button class="ibtn" type="button" data-el="clipPrev" aria-label="Klip sebelumnya"><svg class="bi" aria-hidden="true"><use href="#bi-chevron-left"/></svg></button>
-      <select class="input clip-switch" data-el="clipSwitch" aria-label="Pindah klip"></select>
-      <button class="ibtn" type="button" data-el="clipNext" aria-label="Klip berikutnya"><svg class="bi" aria-hidden="true"><use href="#bi-chevron-right"/></svg></button>
       <b data-el="title">Klip</b>
+      <div class="clip-nav" role="group" aria-label="Navigasi klip">
+        <button class="clip-nav-btn" type="button" data-el="clipPrev" aria-label="Klip sebelumnya" title="Klip sebelumnya"><svg class="bi" aria-hidden="true"><use href="#bi-chevron-left"/></svg></button>
+        <button class="clip-nav-pos" type="button" data-el="clipPos" title="Lihat daftar klip">Klip 1/1</button>
+        <button class="clip-nav-btn" type="button" data-el="clipNext" aria-label="Klip berikutnya" title="Klip berikutnya"><svg class="bi" aria-hidden="true"><use href="#bi-chevron-right"/></svg></button>
+      </div>
+      <select class="input clip-switch" data-el="clipSwitch" aria-label="Pindah klip"></select>
       <span class="sub" data-el="sub"></span>
       <button class="autosave-hint" type="button" data-el="autosaveHint"></button>
       <a class="hint" data-el="brandnote" hidden></a>
       <p class="msg" data-el="msg" aria-live="polite"></p>
     </div>
     <div class="tb-acts" data-el="hacts">
-      <button class="ibtn" type="button" data-el="saveNow" aria-label="Simpan" title="Simpan (Ctrl+S)"><svg class="bi" aria-hidden="true"><use href="#bi-bookmark-plus"/></svg></button>
-      <button class="ibtn" type="button" data-el="resetPanes" aria-label="Atur ulang ukuran panel" title="Atur ulang ukuran panel"><svg class="bi" aria-hidden="true"><use href="#bi-arrows-angle-expand"/></svg></button>
-      <button class="ibtn" type="button" data-el="dup" aria-label="Gandakan klip" title="Gandakan klip"><svg class="bi" aria-hidden="true"><use href="#bi-copy"/></svg></button>
+      <div class="menu studio-more-menu">
+        <button class="ibtn studio-more-btn" type="button" data-menu aria-haspopup="menu" aria-expanded="false" aria-label="Aksi klip lainnya" title="Aksi klip lainnya"><svg class="bi" aria-hidden="true"><use href="#bi-three-dots"/></svg></button>
+        <div class="menu-pop menu-pop-right" role="menu" aria-label="Aksi klip" hidden>
+          <button type="button" role="menuitem" data-el="saveNow" data-cmd="save"><svg class="bi" aria-hidden="true"><use href="#bi-bookmark-plus"/></svg><span>Simpan sekarang</span><kbd class="menu-kbd">Ctrl+S</kbd></button>
+          <button type="button" role="menuitem" data-el="dup" data-cmd="dup"><svg class="bi" aria-hidden="true"><use href="#bi-copy"/></svg><span>Gandakan klip</span></button>
+          <hr>
+          <button type="button" role="menuitem" data-el="resetPanes" data-cmd="panes"><svg class="bi" aria-hidden="true"><use href="#bi-arrows-angle-expand"/></svg><span>Atur ulang ukuran panel</span></button>
+        </div>
+      </div>
       <button class="btn primary small tb-render" type="button" data-el="render"><svg class="bi" aria-hidden="true"><use href="#bi-box-arrow-up"/></svg>Ekspor</button>
     </div>
     <div class="ed" data-el="ed">
@@ -479,8 +504,10 @@
             <div class="field"><label for="s-font">Font</label><select class="input" id="s-font" data-s="font"></select></div>
             <div class="field"><label for="s-anim">Animasi</label>
               <select class="input" id="s-anim" data-s="animation">
-                <option value="none">Tidak ada</option><option value="pop">Muncul</option><option value="bounce">Pantul</option><option value="fade">Pudar</option>
-                <option value="rise">Naik</option><option value="zoom">Perbesar</option><option value="type">Per kata</option><option value="typewriter">Mesin tik</option>
+                <option value="none">Tidak ada</option><option value="pop">Muncul</option><option value="bounce">Pantul</option><option value="slam">Hentak</option>
+                <option value="zoom">Perbesar</option><option value="fade">Pudar</option><option value="rise">Naik</option><option value="slide_left">Geser Kiri</option>
+                <option value="slide_right">Geser Kanan</option><option value="blur_in">Fokus Blur</option><option value="shake">Guncang</option><option value="glow_pulse">Pijar Denyut</option>
+                <option value="type">Per kata</option><option value="typewriter">Mesin tik</option>
               </select>
             </div>
           </div>
@@ -1160,13 +1187,13 @@
   <div class="view"><header class="head"><h1>Brand Kit</h1><span class="sub">Logo, pembuka, dan penutup untuk semua klip. Project bisa memakai pengaturan sendiri.</span></header><div class="scroll"><div class="brand-kit" data-el="branding"></div><p class="msg" data-el="msg" aria-live="polite"></p></div></div>
 </template>
 
-<script src="/static/i18n-en.js?v=21"></script>
-<script src="/static/i18n.js?v=21"></script>
-<script src="/static/smooth-scroll.js?v=21"></script>
-<script src="/static/core.js?v=21"></script>
-<script src="/static/views.js?v=21"></script>
-<script src="/static/timeline.js?v=21"></script>
-<script src="/static/editor.js?v=21"></script>
-<script src="/static/app.js?v=21"></script>
+<script src="/static/i18n-en.js?v=25"></script>
+<script src="/static/i18n.js?v=25"></script>
+<script src="/static/smooth-scroll.js?v=25"></script>
+<script src="/static/core.js?v=25"></script>
+<script src="/static/views.js?v=25"></script>
+<script src="/static/timeline.js?v=25"></script>
+<script src="/static/editor.js?v=25"></script>
+<script src="/static/app.js?v=25"></script>
 </body>
 </html>
