@@ -23,6 +23,7 @@ try {
     & .\.venv\Scripts\python.exe -m PyInstaller --noconfirm clipx.spec
     $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with exit code $LASTEXITCODE" }
+    Copy-Item -Path (Join-Path $PSScriptRoot 'Cliepp.exe.config') -Destination (Join-Path $PSScriptRoot 'dist\Cliepp\Cliepp.exe.config') -Force
     $bytes = (Get-ChildItem .\dist\Cliepp -Recurse -File | Measure-Object Length -Sum).Sum
     Write-Output ("Build: {0:N2} MiB, {1:N1} seconds, {2}\dist\Cliepp" -f ($bytes / 1MB), ((Get-Date) - $started).TotalSeconds, $PSScriptRoot)
 } finally {
