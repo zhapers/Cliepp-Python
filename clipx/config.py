@@ -26,6 +26,7 @@ def _resolve_app_dir() -> Path:
 
 
 APP_DIR = _resolve_app_dir()
+_DEFAULT_APP_DIR = APP_DIR
 ENV_FILE = (APP_DIR if getattr(sys, "frozen", False) else ROOT) / ".env"
 if getattr(sys, "frozen", False) and (Path(sys.executable).resolve().parent / "portable.txt").is_file():
     APP_DIR.mkdir(parents=True, exist_ok=True)
