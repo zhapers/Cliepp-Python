@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable
 from uuid import uuid4
 
-from . import face, project, timeline
+from . import ai_meta, face, project, timeline
 from . import export as export_settings
 from .captions import effective_words, flatten_words
 from .config import Settings, default_clip_crop, effective_branding
@@ -155,10 +155,11 @@ def analyze(pid, settings, on_event=None, cancel=None, retranscribe=False) -> di
             return result
         words = flatten_words(transcript)
         snap_edges(clips, words, info.duration, settings.min_seconds, settings.max_seconds, requested_ranges(options.get("direction", "")))
+        ai_prefs = ai_meta.load_ai_prefs()
         for index, clip in enumerate(clips):
             _check_cancel(cancel)
             clip["hook_score"] = score_hook(clip.get("hook", ""))
-            if index < count and clip["hook_score"]["band"] == "WEAK" and settings.has_llm:
+            if ai_prefs["auto_polish_hook"] and index < count and clip["hook_score"]["band"] == "WEAK" and settings.has_llm:
                 text = " ".join(word["w"] for word in words
                                 if word["e"] > clip["start"] and word["s"] < clip["end"])
                 try:
