@@ -4076,6 +4076,7 @@ def test_updater_portable():
         (app_dir / "Cliepp.exe").write_bytes(b"old-exe")
         (app_dir / ".env").write_text("LLM_API_KEY=keep-me\n", encoding="utf-8")
         (internal_dir / "ver.txt").write_text("0.1.0", encoding="utf-8")
+        (internal_dir / "obsolete_old.txt").write_text("stale", encoding="utf-8")
         (data_dir / "project.json").write_text('{"id":"keep"}', encoding="utf-8")
         (data_dir / "updater.json").write_text(json.dumps({"repo": "zhapers/Cliepp-Python", "token": "", "auto_update": True}), encoding="utf-8")
 
@@ -4089,16 +4090,49 @@ def test_updater_portable():
 
         zip_bytes = zip_file.read_bytes()
 
+        # Prebuild incremental patch archive (v10.0.0) for the patch-apply test below
+        patch_zip = root / "Cliepp-Update-win64.zip"
+        with zipfile.ZipFile(patch_zip, "w") as zf:
+            zf.writestr("Cliepp-Portable/Cliepp.exe", b"patched-exe")
+            zf.writestr("Cliepp-Portable/runtime-hash.txt", "abc123")
+            zf.writestr("Cliepp-Portable/_internal/clipx/patched.txt", "ok")
+            zf.writestr("Cliepp-Portable/_internal/clipx/static/index.html", "v10")
+        patch_bytes = patch_zip.read_bytes()
+        manifest_bytes = json.dumps({
+            "version": "10.0.0",
+            "runtime_hash": "abc123",
+            "full_asset": "Cliepp-Portable-win64.zip",
+            "full_size": len(zip_bytes),
+            "update_asset": "Cliepp-Update-win64.zip",
+            "update_size": len(patch_bytes),
+        }).encode("utf-8")
+        state = {"mode": "full"}
+
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 if self.path.endswith("/releases/latest"):
-                    payload = json.dumps({
-                        "tag_name": "v9.9.9",
-                        "name": "Cliepp Portable v9.9.9",
-                        "body": "Test release",
-                        "assets": [{"name": "Cliepp-Portable-win64.zip", "size": len(zip_bytes),
-                                    "browser_download_url": f"http://127.0.0.1:{self.server.server_address[1]}/Cliepp-Portable-win64.zip"}],
-                    }).encode("utf-8")
+                    if state["mode"] == "patch":
+                        payload = json.dumps({
+                            "tag_name": "v10.0.0",
+                            "name": "Cliepp Portable v10.0.0",
+                            "body": "Patch release",
+                            "assets": [
+                                {"name": "Cliepp-Portable-win64.zip", "size": len(zip_bytes),
+                                 "browser_download_url": f"http://127.0.0.1:{self.server.server_address[1]}/Cliepp-Portable-win64.zip"},
+                                {"name": "Cliepp-Update-win64.zip", "size": len(patch_bytes),
+                                 "browser_download_url": f"http://127.0.0.1:{self.server.server_address[1]}/Cliepp-Update-win64.zip"},
+                                {"name": "update-manifest.json", "size": len(manifest_bytes),
+                                 "browser_download_url": f"http://127.0.0.1:{self.server.server_address[1]}/update-manifest.json"},
+                            ],
+                        }).encode("utf-8")
+                    else:
+                        payload = json.dumps({
+                            "tag_name": "v9.9.9",
+                            "name": "Cliepp Portable v9.9.9",
+                            "body": "Test release",
+                            "assets": [{"name": "Cliepp-Portable-win64.zip", "size": len(zip_bytes),
+                                        "browser_download_url": f"http://127.0.0.1:{self.server.server_address[1]}/Cliepp-Portable-win64.zip"}],
+                        }).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
@@ -4108,6 +4142,17 @@ def test_updater_portable():
                     self.send_header("Content-Length", str(len(zip_bytes)))
                     self.end_headers()
                     self.wfile.write(zip_bytes)
+                elif self.path == "/Cliepp-Update-win64.zip":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(patch_bytes)))
+                    self.end_headers()
+                    self.wfile.write(patch_bytes)
+                elif self.path == "/update-manifest.json":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(manifest_bytes)))
+                    self.end_headers()
+                    self.wfile.write(manifest_bytes)
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -4132,7 +4177,7 @@ def test_updater_portable():
                 check("updater status shows staged v9.9.9", st["staged"] and st["staged_version"] == "9.9.9")
 
                 # Spawn child process inside Windows Job Object (KILL_ON_JOB_CLOSE) and verify
-                # apply_staged_update's cmd.exe breaks away cleanly, mirrors files, and preserves data/.
+                # apply_staged_update's powershell breaks away cleanly, mirrors _internal before Cliepp.exe, and preserves data/.
                 helper = (
                     "import clipx.desktop as d, clipx.updater as u, pathlib, sys; "
                     f"u.APP_DIR = pathlib.Path({str(data_dir)!r}); "
@@ -4149,12 +4194,61 @@ def test_updater_portable():
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline and (updater._staged_path().exists() or (internal_dir / "ver.txt").read_text(encoding="utf-8") != "9.9.9"):
                     time.sleep(0.15)
-                check("updater mirrors new _internal files", (internal_dir / "ver.txt").read_text(encoding="utf-8") == "9.9.9" and (internal_dir / "extra.txt").read_text(encoding="utf-8") == "new-file")
+                check("updater mirrors new _internal files and purges obsolete", (internal_dir / "ver.txt").read_text(encoding="utf-8") == "9.9.9" and (internal_dir / "extra.txt").read_text(encoding="utf-8") == "new-file" and not (internal_dir / "obsolete_old.txt").exists())
                 check("updater preserves data/ .env and portable.txt", (data_dir / "project.json").read_text(encoding="utf-8") == '{"id":"keep"}' and (app_dir / ".env").read_text(encoding="utf-8") == "LLM_API_KEY=keep-me\n" and (app_dir / "portable.txt").exists())
                 check("updater cleans staged marker", not updater._staged_path().exists())
+
+            # Incremental patch selection, full fallback on mismatched hash, and end-to-end atomic patch apply
+            ffmpeg_dir = internal_dir / "ffmpeg"
+            ffmpeg_dir.mkdir(parents=True, exist_ok=True)
+            (ffmpeg_dir / "ffmpeg.exe").write_bytes(b"keep-ffmpeg")
+            clipx_static = internal_dir / "clipx" / "static"
+            clipx_static.mkdir(parents=True, exist_ok=True)
+            (internal_dir / "clipx" / "old_ui.js").write_text("old", encoding="utf-8")
+            (clipx_static / "index.html").write_text("v1", encoding="utf-8")
+            (app_dir / "runtime-hash.txt").write_text("abc123", encoding="utf-8")
+            orig_exe = sys.executable
+            state["mode"] = "patch"
+            with patch.object(updater, "APP_DIR", data_dir), \
+                 patch.object(updater, "is_frozen", return_value=True), \
+                 patch.object(updater.sys, "executable", str(app_dir / "Cliepp.exe")), \
+                 patch.object(updater, "_gh_get_json", side_effect=local_gh_get):
+                (app_dir / "runtime-hash.txt").write_text("different-hash", encoding="utf-8")
+                info_full = updater.check_update()
+                check("updater falls back to full zip on mismatched runtime_hash", info_full["update_kind"] == "full" and info_full["asset_name"] == "Cliepp-Portable-win64.zip")
+
+                (app_dir / "runtime-hash.txt").write_text("abc123", encoding="utf-8")
+                info_patch = updater.check_update()
+                check("updater picks Cliepp-Update-win64.zip on matching runtime_hash", info_patch["update_kind"] == "patch" and info_patch["asset_name"] == "Cliepp-Update-win64.zip")
+                dl_patch = updater.download_update()
+                check("updater downloads and stages patch v10.0.0", dl_patch["updated"] and dl_patch["staged"] and dl_patch["version"] == "10.0.0")
+
+                proc2 = subprocess.run([orig_exe, "-c", helper], capture_output=True, text=True, timeout=15)
+                check("updater patch child job exited cleanly", proc2.returncode == 0 and "True" in proc2.stdout, proc2.stderr)
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and (updater._staged_path().exists() or (clipx_static / "index.html").read_text(encoding="utf-8") != "v10"):
+                    time.sleep(0.15)
+                check("updater patch mirrors _internal/clipx & updates Cliepp.exe atomically",
+                      (app_dir / "Cliepp.exe").read_bytes() == b"patched-exe"
+                      and (clipx_static / "index.html").read_text(encoding="utf-8") == "v10"
+                      and (internal_dir / "clipx" / "patched.txt").read_text(encoding="utf-8") == "ok"
+                      and not (internal_dir / "clipx" / "old_ui.js").exists())
+                check("updater patch preserves _internal/ffmpeg and data/",
+                      (ffmpeg_dir / "ffmpeg.exe").read_bytes() == b"keep-ffmpeg"
+                      and (data_dir / "project.json").read_text(encoding="utf-8") == '{"id":"keep"}'
+                      and (app_dir / "portable.txt").exists()
+                      and not updater._staged_path().exists())
         finally:
             srv.shutdown()
             srv.server_close()
+
+    import numpy as np
+    from clipx import background
+    rgb = np.zeros((40, 60, 3), dtype=np.uint8)
+    resized_rgb = background._resize_rgb(rgb, (32, 32))
+    mask = np.linspace(-0.2, 1.4, 24, dtype=np.float32).reshape(4, 6)
+    resized_mask = background._resize_mask(mask, (60, 40))
+    check("background Pillow resize preserves shape and bounds", resized_rgb.shape == (32, 32, 3) and resized_rgb.dtype == np.float32 and resized_mask.shape == (40, 60) and float(resized_mask.min()) >= 0.0 and float(resized_mask.max()) <= 1.0)
 
 
 def test_win10_compat():
