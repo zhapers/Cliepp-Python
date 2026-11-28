@@ -1537,6 +1537,16 @@ def test_probe_timeout() -> None:
 def test_model_fallback() -> None:
     from clipx import config, llm, web
     from fastapi.testclient import TestClient
+    with tempfile.TemporaryDirectory() as fallback_cfg_dir:
+        return _test_model_fallback_inner(Path(fallback_cfg_dir), config, llm, web, TestClient)
+
+
+def _test_model_fallback_inner(cfg_root: Path, config, llm, web, TestClient) -> None:
+    with patch.object(config, "APP_DIR", cfg_root):
+        return _test_model_fallback_body(config, llm, web, TestClient)
+
+
+def _test_model_fallback_body(config, llm, web, TestClient) -> None:
     def reply(text="OK", model="second"):
         return io.BytesIO(json.dumps({"model": model, "choices": [{"message": {"content": text}}]}).encode())
     def failure(code):
@@ -2872,51 +2882,89 @@ def test_overlays() -> None:
 def test_track_box():
     import math
     from types import SimpleNamespace
+    import numpy as np
     from clipx import face
 
-    class FakeDetector:
-        def __init__(self, centre=(28, 30), frames=100, motion=(0, 0)):
-            self.centre, self.frames, self.motion = centre, frames, motion
+    def write_tracking_video(path: Path, frames_fn):
+        cmd = [face.ffmpeg(), "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "160x120",
+               "-r", "5", "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", str(path)]
+        raw = b"".join(frames_fn(i).tobytes() for i in range(10))
+        subprocess.run(cmd, input=raw, check=True, creationflags=CREATE_NO_WINDOW)
+
+    class ColorFaceDetector:
+        def __init__(self, frames=100, distractor=True):
+            self.frames, self.distractor = frames, distractor
             self.calls = 0
 
         def detect(self, image):
-            assert image.numpy_view().shape == (40, 40, 3)
             self.calls += 1
-            x, y = self.centre
-            if self.calls > 4:
-                x += self.motion[0]
-                y += self.motion[1]
-            boxes = [SimpleNamespace(origin_x=0, origin_y=0, width=2, height=2),
-                     SimpleNamespace(origin_x=x - 4, origin_y=y - 4, width=8, height=8)]
-            return SimpleNamespace(detections=[SimpleNamespace(bounding_box=b) for b in boxes]
-                                   if self.calls <= self.frames else [])
+            if self.calls > self.frames:
+                return SimpleNamespace(detections=[])
+            arr = image.numpy_view()
+            detections = []
+            # Green big distractor face (32x32)
+            if self.distractor:
+                gmask = (arr[:, :, 1] > 180) & (arr[:, :, 0] < 60) & (arr[:, :, 2] < 60)
+                gy, gx = np.where(gmask)
+                if len(gx) >= 20:
+                    x0, x1 = int(gx.min()), int(gx.max())
+                    y0, y1 = int(gy.min()), int(gy.max())
+                    detections.append(SimpleNamespace(bounding_box=SimpleNamespace(
+                        origin_x=x0, origin_y=y0, width=max(4, x1 - x0 + 1), height=max(4, y1 - y0 + 1))))
+            # Magenta small target face (14x14)
+            mmask = (arr[:, :, 0] > 170) & (arr[:, :, 2] > 160) & (arr[:, :, 1] < 90)
+            my, mx = np.where(mmask)
+            if len(mx) >= 12:
+                x0, x1 = int(mx.min()), int(mx.max())
+                y0, y1 = int(my.min()), int(my.max())
+                detections.append(SimpleNamespace(bounding_box=SimpleNamespace(
+                    origin_x=x0, origin_y=y0, width=max(4, x1 - x0 + 1), height=max(4, y1 - y0 + 1))))
+            return SimpleNamespace(detections=detections)
+
+    def make_scene(i: int):
+        img = np.full((120, 160, 3), 24, dtype=np.uint8)
+        # Big stationary green distractor face on left (10..42, 10..42)
+        img[10:42, 10:42] = (15, 220, 20)
+        img[18:34, 18:34] = (30, 140, 30)
+        # Small moving magenta target face: starts at x=56..70, moves outside initial box all the way to x=128..142!
+        tx = 56 + i * 8
+        ty = 40 + (i % 3) * 2
+        img[ty:ty + 14, tx:tx + 14] = (235, 35, 225)
+        img[ty + 4:ty + 10, tx + 4:tx + 10] = (250, 220, 40)
+        return img
 
     with tempfile.TemporaryDirectory() as directory:
         video = Path(directory) / "tracking.mp4"
-        subprocess.run([face.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=5:duration=2",
-                        "-pix_fmt", "yuv420p", str(video)], check=True, creationflags=CREATE_NO_WINDOW)
-        box = {"x": .5, "y": .25, "w": .25, "h": 1 / 3}
-        with patch.object(face, "_face_detector", FakeDetector(frames=3)), \
-             patch.object(face, "_median", wraps=face._median) as median:
-            keys = face.track_box(video, 160, 120, 0, 2, box)
-        check("track crop x offset and largest face", all(math.isclose(v, 108 / 160) for v in median.call_args_list[0].args[0]))
-        check("track crop y offset", all(math.isclose(v, 60 / 120) for v in median.call_args_list[1].args[0]))
-        check("track preserves framing and holds missing face", len(keys) == 10 and all(
-            math.isclose(k["x"], box["x"]) and math.isclose(k["y"], box["y"]) for k in keys))
-        check("track key contract", all(set(k) == {"t", "x", "y", "w", "h"} and math.isclose(k["t"], i / 5) and
-                                        (k["w"], k["h"]) == (box["w"], box["h"]) for i, k in enumerate(keys)))
-        for name, initial, centre, motion, expected in [
-            ("motion", box, (10, 10), (20, 20), (.625, 5 / 12)),
-            ("upper clamp", {**box, "x": .75, "y": 2 / 3}, (10, 10), (20, 20), (.75, 2 / 3)),
-            ("lower clamp", {**box, "x": 0, "y": 0}, (30, 30), (-20, -20), (0, 0)),
-        ]:
-            with patch.object(face, "_face_detector", FakeDetector(centre, motion=motion)):
-                keys = face.track_box(video, 160, 120, 0, 2, initial)
-            check(f"track {name}", all(math.isclose(a, b) for a, b in [
-                (keys[0]["x"], initial["x"]), (keys[0]["y"], initial["y"]),
-                (keys[-1]["x"], expected[0]), (keys[-1]["y"], expected[1])]))
-        with patch.object(face, "_face_detector", FakeDetector(frames=0)):
-            check("track no face returns empty", face.track_box(video, 160, 120, 0, 2, box) == [])
+        write_tracking_video(video, make_scene)
+
+        # 1. Locks onto small target inside box, ignores larger green distractor, follows outside initial box!
+        box = {"x": .25, "y": .20, "w": .25, "h": 1 / 3}
+        with patch.object(face, "_face_detector", ColorFaceDetector(frames=100, distractor=True)):
+            keys = face.track_box(video, 160, 120, 0, 2, box, fallback_template=True)
+        check("track key contract", len(keys) == 10 and all(
+            set(k) == {"t", "x", "y", "w", "h"} and math.isclose(k["t"], i / 5) and
+            (k["w"], k["h"]) == (box["w"], box["h"]) and
+            0 <= k["x"] <= 1 - box["w"] + 1e-9 and 0 <= k["y"] <= 1 - box["h"] + 1e-9
+            for i, k in enumerate(keys)))
+        check("track follows target across full frame without jumping to larger distractor",
+              keys[0]["x"] <= .32 and keys[-1]["x"] >= .65, f"{keys[0]['x']:.3f}->{keys[-1]['x']:.3f}")
+
+        # 2. Bidirectional tracking from mid-clip ref_time=1.0 (frame 5: target at tx=96)
+        mid_box = {"x": 84 / 160, "y": 30 / 120, "w": .25, "h": 1 / 3}
+        with patch.object(face, "_face_detector", ColorFaceDetector(frames=100, distractor=True)):
+            bkeys = face.track_box(video, 160, 120, 0, 2, mid_box, ref_time=1.0, fallback_template=True)
+        check("track ref_time follows backward and forward",
+              len(bkeys) == 10 and bkeys[0]["x"] < bkeys[5]["x"] - .12 and bkeys[-1]["x"] > bkeys[5]["x"] + .10,
+              f"{bkeys[0]['x']:.3f} -> {bkeys[5]['x']:.3f} -> {bkeys[-1]['x']:.3f}")
+
+        # 3. Animated/cartoon fallback (0 MediaPipe detections): template tracker follows target; opt-out returns []
+        with patch.object(face, "_face_detector", ColorFaceDetector(frames=0)):
+            tkeys = face.track_box(video, 160, 120, 0, 2, box, fallback_template=True)
+            empty_keys = face.track_box(video, 160, 120, 0, 2, box, fallback_template=False)
+        check("track template fallback follows non-photorealistic target",
+              len(tkeys) == 10 and tkeys[-1]["x"] > tkeys[0]["x"] + .30, f"{tkeys[0]['x']:.3f}->{tkeys[-1]['x']:.3f}")
+        check("track without template fallback returns empty on zero faces", empty_keys == [])
+
     css = (Path(__file__).parent / "clipx" / "static" / "app.css").read_text(encoding="utf-8")
     lifted = [int(z) for rule in re.findall(r"[^{}]*\.lay-dst[^{}]*\{[^}]*\}", css) for z in re.findall(r"z-index:\s*(\d+)", rule)]
     check("layout panes stay below caption and watermark", lifted and max(lifted) <= 1, str(lifted))
@@ -4562,7 +4610,150 @@ def test_storage_architecture() -> None:
                 os.environ["CLIPX_DATA_DIR"] = orig_data_env
 
 
+def test_ai_usage_and_skills() -> None:
+    from fastapi.testclient import TestClient
+    from clipx import ai_meta, config, llm, pipeline, project, web
+    print("AI usage tracking, token controls & unlimited skills")
+    with tempfile.TemporaryDirectory(prefix="clipx-ai-meta-") as folder:
+        root = Path(folder)
+        cfg_dir = root / "config"
+        cfg_dir.mkdir(parents=True)
+        with patch.object(config, "APP_DIR", cfg_dir), \
+             patch.object(web, "APP_DIR", cfg_dir), \
+             patch.object(project, "PROJECTS_DIR", root / "projects"), \
+             TestClient(web.app, base_url="http://127.0.0.1") as client:
+            def oa_reply(inp=1200, cached=400, out=80, model="gpt-4o-mini"):
+                payload = {
+                    "model": model,
+                    "choices": [{"message": {"content": "OK"}}],
+                    "usage": {
+                        "prompt_tokens": inp,
+                        "completion_tokens": out,
+                        "prompt_tokens_details": {"cached_tokens": cached},
+                    },
+                }
+                return io.BytesIO(json.dumps(payload).encode())
+
+            def ds_reply(inp=1000, cached=250, out=50, model="unl/deepseek-v4.1"):
+                payload = {
+                    "model": model,
+                    "choices": [{"message": {"content": "OK"}}],
+                    "usage": {
+                        "prompt_tokens": inp,
+                        "completion_tokens": out,
+                        "prompt_cache_hit_tokens": cached,
+                    },
+                }
+                return io.BytesIO(json.dumps(payload).encode())
+
+            def no_usage_reply():
+                return io.BytesIO(json.dumps({"choices": [{"message": {"content": "abcd" * 5}}]}).encode())
+
+            s = config.Settings(model="gpt-4o-mini", base_url="http://127.0.0.1/v1", api_key="k")
+            with patch.object(llm.urllib.request, "urlopen", side_effect=[oa_reply(), ds_reply(), no_usage_reply()]):
+                llm.chat(s, [{"role": "user", "content": "hi"}], feature="analyze")
+                llm.chat(config.Settings(model="unl/deepseek-v4.1", base_url="http://127.0.0.1/v1", api_key="k"),
+                         [{"role": "user", "content": "hi"}], feature="hook")
+                llm.chat(s, [{"role": "user", "content": "12345678"}], feature="typos")
+
+            st = client.get("/api/ai/usage?period=all").json()
+            check("usage records exact & estimated tokens",
+                  st["totals"]["requests"] == 3
+                  and st["totals"]["input_tokens"] == 2202
+                  and st["totals"]["cached_tokens"] == 650
+                  and st["totals"]["output_tokens"] == 135
+                  and st["totals"]["estimated_count"] == 1
+                  and st["totals"]["cost_idr"] > 0)
+
+            pr = client.put("/api/ai/pricing", json={
+                "usd_to_idr": 16000,
+                "pricing": {"unl/deepseek-v4.1": {"input": 0.5, "cached": 0.1, "output": 1.0}},
+            })
+            check("custom pricing & IDR rate updates summary",
+                  pr.status_code == 200 and pr.json()["usd_to_idr"] == 16000
+                  and any(r["model"] == "unl/deepseek-v4.1" and r["cost_idr"] > 0 for r in pr.json()["by_model"]))
+
+            # Token-saving preferences & range slicing
+            prefs_bad = client.put("/api/ai/prefs", json={"hook_rounds": 5})
+            check("prefs reject invalid hook_rounds", prefs_bad.status_code == 400 or prefs_bad.status_code == 422)
+            prefs_ok = client.put("/api/ai/prefs", json={
+                "auto_polish_hook": False, "hook_rounds": 1,
+                "max_transcript_chars": 50_000, "slice_prompt_ranges": True,
+            })
+            check("prefs save round-trip",
+                  prefs_ok.status_code == 200
+                  and prefs_ok.json()["auto_polish_hook"] is False
+                  and prefs_ok.json()["hook_rounds"] == 1)
+
+            tr = {"segments": [
+                {"start": 10, "end": 20, "text": "EARLY_OUTSIDE"},
+                {"start": 600, "end": 620, "text": "TARGET_INSIDE"},
+                {"start": 1800, "end": 1810, "text": "LATE_OUTSIDE"},
+            ]}
+            sliced = llm.transcript_for_llm(tr, ranges=[(600, 620)])
+            check("transcript range slice keeps target & drops far segments",
+                  "TARGET_INSIDE" in sliced and "EARLY_OUTSIDE" not in sliced and "LATE_OUTSIDE" not in sliced)
+
+            # Auto-polish disabled skips write_hook on WEAK clip during analyze
+            src_vid = root / "sample.mp4"
+            src_vid.write_bytes(b"vid")
+            p_rec = project.create.__wrapped__(src_vid, "sample.mp4") if hasattr(project.create, "__wrapped__") else None
+            # Create lightweight project directly
+            pid = "aipref123456"
+            p_dir = project.project_dir(pid)
+            p_dir.mkdir(parents=True)
+            project._write_json(p_dir / "transcript.json", {
+                "language": "id", "duration": 20, "model": "small",
+                "segments": [{"start": 1, "end": 12, "text": "kata", "words": [{"w": "kata", "s": 1.0, "e": 12.0}]}],
+            })
+            project._write_json(p_dir / "project.json", {
+                "id": pid, "name": "PrefQA", "created": "2026-01-01", "updated": "2026-01-01",
+                "status": "new", "error": "",
+                "source": {"path": str(src_vid), "original": "sample.mp4", "duration": 20, "width": 640, "height": 360, "owned": False},
+                "language": "id", "languages": ["id"], "options": {}, "style": {}, "clips": [], "renders": [],
+            })
+            with patch.object(pipeline, "probe", return_value=VideoInfo(src_vid, 20, 640, 360)), \
+                 patch.object(pipeline, "suggest_clips", return_value=[{"start": 1, "end": 12, "title": "Weak", "hook": "ok"}]), \
+                 patch.object(pipeline, "write_hook", side_effect=AssertionError("should not auto-polish")):
+                analyzed = pipeline.analyze(pid, config.Settings(model="gpt-4o-mini", api_key="k"))
+            check("auto_polish_hook=False skips write_hook during analyze", analyzed["status"] == "ready")
+
+            # Unlimited AI skills CRUD & scoped injection
+            created_ids = []
+            for i in range(12):
+                r = client.post("/api/ai/skills", json={
+                    "name": f"Skill-{i}",
+                    "content": f"Rule[{i}]",
+                    "scope": ["hook"] if i % 2 else ["analyze"],
+                })
+                check(f"create skill {i} ok", r.status_code == 200)
+                created_ids.append(r.json()["item"]["id"])
+            check("supports >10 unlimited AI skills", len(client.get("/api/ai/skills").json()["items"]) == 12)
+
+            with patch.object(llm.urllib.request, "urlopen", side_effect=[oa_reply(), oa_reply(), oa_reply()]) as mock_chat:
+                llm.chat(s, [{"role": "system", "content": "BASE_SYS"}, {"role": "user", "content": "hi"}], feature="hook")
+                hook_sys = json.loads(mock_chat.call_args_list[0].args[0].data)["messages"][0]["content"]
+                llm.chat(s, [{"role": "system", "content": "BASE_SYS"}, {"role": "user", "content": "hi"}], feature="test")
+                test_sys = json.loads(mock_chat.call_args_list[1].args[0].data)["messages"][0]["content"]
+                client.patch(f"/api/ai/skills/{created_ids[1]}", json={"enabled": False})
+                llm.chat(s, [{"role": "system", "content": "BASE_SYS"}, {"role": "user", "content": "hi"}], feature="hook")
+                hook_after = json.loads(mock_chat.call_args_list[2].args[0].data)["messages"][0]["content"]
+
+            check("skill injects into matching feature & omits non-matching/disabled",
+                  "Rule[1]" in hook_sys
+                  and "Rule[0]" not in hook_sys
+                  and test_sys == "BASE_SYS"
+                  and "Rule[1]" not in hook_after)
+
+            client.delete(f"/api/ai/skills/{created_ids[0]}")
+            check("delete skill decreases count", len(client.get("/api/ai/skills").json()["items"]) == 11)
+            rst = client.post("/api/ai/usage/reset")
+            check("usage reset clears events & keeps custom rate",
+                  rst.status_code == 200 and rst.json()["totals"]["requests"] == 0 and rst.json()["usd_to_idr"] == 16000)
+
+
 def main() -> int:
+    test_ai_usage_and_skills()
     test_storage_architecture()
     test_sfx_and_animations()
     test_editor_prefs()
