@@ -341,6 +341,7 @@ function brandingEditor(box, ctx, opts) {
   const keys = opts.sections || ["watermark", "intro", "outro", "hook", "sfx", "seam_handle", "bottom_banner"];
   const showStage = opts.stage !== false;
   const compact = Boolean(opts.compact);
+  const flat = Boolean(opts.flat);
   if (compact) box.classList.add("brand-compact");
   const SECTIONS = [
     ["watermark", "Logo", "Logo di setiap klip.", "image", "C:\\path\\logo.png"],
@@ -492,7 +493,7 @@ function brandingEditor(box, ctx, opts) {
 
   for (const [key, title, hint, kind, placeholder] of SECTIONS) {
     const on = el("input", { type: "checkbox", class: "sw", "aria-label": "Gunakan " + title.toLowerCase() });
-    const sumHead = el("span", {}, el("b", { text: title }), ...(!compact && hint ? [el("span", { class: "hint", text: hint })] : []));
+    const sumHead = el("span", { class: "brand-sum-txt" }, el("b", { text: title }), ...(!compact && hint ? [el("span", { class: "hint", text: hint })] : []));
     const toggle = el("label", { class: "brand-head brand-toggle" }, on, el("span", {}, el("b", { text: "Aktifkan " + title }), ...(compact && hint ? [el("span", { class: "hint", text: hint })] : [])));
     ctx.on(on, "change", () => commit(key, { enabled: on.checked }));
     if (key === "hook") {
@@ -505,7 +506,8 @@ function brandingEditor(box, ctx, opts) {
       const font = el("select", { class: "input", "aria-label": "Hook font" }, ...fonts.map((f) => el("option", { value: f, text: f })));
       const color = el("input", { class: "input", type: "color", "aria-label": "Hook text colour" });
       const boxc = el("input", { class: "input", type: "color", "aria-label": "Hook box colour" });
-      const animation = el("select", { class: "input", "aria-label": "Animasi hook" }, el("option", { value: "none", text: "Diam" }), el("option", { value: "slam", text: "Hentak" }));
+      const animation = el("select", { class: "input", "aria-label": "Animasi hook" },
+        ...[["none", "Diam"], ["slam", "Hentak"], ["bounce", "Pantul"], ["pop", "Muncul"], ["slide_up", "Geser Atas"], ["slide_down", "Geser Bawah"], ["blur_in", "Fokus Blur"], ["shake", "Guncang"]].map(([v, text]) => el("option", { value: v, text })));
       const micro = el("input", { type: "checkbox" });
       nodes.hk.micro = micro;
       ctx.on(micro, "change", () => commit("hook", { micro_zoom: micro.checked }));
@@ -646,16 +648,54 @@ function brandingEditor(box, ctx, opts) {
   if (keys.includes("sfx")) {
     nodes.extra = nodes.extra || [];
     const body = el("div", { class: "stack brand-body" });
+    const sfxRows = [];
     for (const [name, label] of [["hook", "Suara pembuka"], ["transition", "Suara perpindahan"], ["click", "Suara klik"]]) {
       const on = el("input", { type: "checkbox", class: "sw", "aria-label": label });
+      const libSel = el("select", { class: "input", "aria-label": "Pilih efek suara bawaan untuk " + label.toLowerCase() }, el("option", { value: "", text: "Pilih SFX bawaan..." }));
+      const playBtn = el("button", { class: "ibtn", type: "button", title: "Putar pratinjau suara", "aria-label": "Putar pratinjau suara", innerHTML: icon("play-fill") });
       const path = el("input", { class: "input mono", spellcheck: false, "aria-label": label + " file path" });
       const browse = el("button", { class: "btn", type: "button", text: "Pilih file" });
       const update = (patch) => { const item = { enabled: false, path: "", ...(data.sfx?.[name] || {}), ...patch }; if (item.enabled && !item.path) { on.checked = false; say(msg, false, "Pilih file suara dahulu."); return; } commit("sfx", { [name]: item }); };
       ctx.on(on, "change", () => update({ enabled: on.checked })); ctx.on(path, "change", () => update({ path: path.value.trim() }));
       ctx.on(browse, "click", async () => { try { const picked = await ctx.api("/api/dialog/open", { method: "POST", json: { kind: "sfx" } }); if (picked?.path) update({ path: picked.path }); } catch (error) { say(msg, false, error.status === 404 ? "No file dialog here. Type the full file path." : error.message); } });
-      body.append(el("div", { class: "brand-subcard stack" }, el("label", { class: "brand-head" }, on, label), el("div", { class: "url-row" }, path, browse)));
-      nodes.extra.push({ fill(off) { const item = data.sfx?.[name] || {}; on.checked = !!item.enabled; if (document.activeElement !== path) path.value = item.path || ""; on.disabled = path.disabled = browse.disabled = off; } });
+      let sfxList = [];
+      const syncLib = () => {
+        const curPath = (data.sfx?.[name] || {}).path || "";
+        const match = sfxList.find((x) => x.path === curPath);
+        libSel.value = match ? match.id : "";
+        playBtn.disabled = !match;
+      };
+      ctx.on(libSel, "change", () => {
+        const item = sfxList.find((x) => x.id === libSel.value);
+        if (item) { update({ enabled: true, path: item.path }); playSfxPreview(item.url); }
+      });
+      ctx.on(playBtn, "click", () => {
+        const item = sfxList.find((x) => x.id === libSel.value);
+        if (item) playSfxPreview(item.url);
+      });
+      sfxRows.push({ setList(list) {
+        sfxList = list;
+        const groups = new Map();
+        for (const item of list) {
+          if (!groups.has(item.category_label)) groups.set(item.category_label, []);
+          groups.get(item.category_label).push(item);
+        }
+        const opts = [el("option", { value: "", text: "Pilih SFX bawaan..." })];
+        for (const [gLabel, arr] of groups) {
+          const grp = el("optgroup", { label: gLabel });
+          for (const item of arr) grp.append(el("option", { value: item.id, text: item.name + " (" + item.duration + "s)" }));
+          opts.push(grp);
+        }
+        libSel.replaceChildren(...opts);
+        syncLib();
+      } });
+      body.append(el("div", { class: "brand-subcard stack" },
+        el("label", { class: "brand-head" }, on, label),
+        el("div", { class: "sfx-pick-row" }, libSel, playBtn),
+        el("div", { class: "url-row" }, path, browse)));
+      nodes.extra.push({ fill(off) { const item = data.sfx?.[name] || {}; on.checked = !!item.enabled; if (document.activeElement !== path) path.value = item.path || ""; on.disabled = libSel.disabled = path.disabled = browse.disabled = off; syncLib(); } });
     }
+    loadSfxLibrary().then((list) => { if (ctx.alive) for (const r of sfxRows) r.setList(list); }).catch(() => {});
     const gains = el("div", { class: "row" });
     for (const [field, label] of [["main_gain", "Volume suara utama"], ["sfx_gain", "Volume efek suara"]]) {
       const input = el("input", { class: "input", type: "number", min: 0, max: 2, step: .05, "aria-label": label });
@@ -665,7 +705,8 @@ function brandingEditor(box, ctx, opts) {
     }
     body.append(gains);
     body.append(el("span", { class: "hint", text: "Suara pembuka mulai bersama klip utama, setelah video pembuka. Volume: 0 senyap, 1 asli, 2 dua kali." }));
-    sectionRow("sfx", el("b", { text: "Efek suara" }), body);
+    if (flat) box.append(body);
+    else sectionRow("sfx", el("span", { class: "brand-sum-txt" }, el("b", { text: "Efek suara" })), body);
   }
   // Reuse the same save chain and readonly state for template-aware branding.
   for (const key of ["seam_handle", "bottom_banner"].filter((k) => keys.includes(k))) {
@@ -674,7 +715,7 @@ function brandingEditor(box, ctx, opts) {
     const fields = el("div", { class: "stack brand-fields" });
     const title = key === "seam_handle" ? (compact ? "Nama akun" : "Nama akun di batas gambar") : "Banner bawah";
     const toggle = el("label", { class: "brand-head brand-toggle" }, on, el("b", { text: "Aktifkan " + title }));
-    sectionRow(key, el("b", { text: title }), el("div", { class: "stack brand-body" }, toggle, fields));
+    sectionRow(key, el("span", { class: "brand-sum-txt" }, el("b", { text: title })), el("div", { class: "stack brand-body" }, toggle, fields));
     ctx.on(on, "change", () => commit(key, { enabled: on.checked }));
     nodes.extra.push({ fill(off) { on.checked = !!data[key]?.enabled; on.disabled = off; fields.hidden = !on.checked; } });
     const body = fields;
@@ -809,8 +850,35 @@ VIEWS.new = async (root, ctx) => {
   let initialTemplate = "";
   const templates = await ctx.api("/api/layout-templates").catch(() => ({ templates: [] }));
   if (!ctx.alive) return;
-  const drawTemplates = () => templateTiles(els.homeTemplates, [{ id: "", name: "Otomatis", description: "Susunan video standar otomatis setelah klip dibuat.", preview: { zones: [{ role: "facecam", x: 0, y: 0, w: 1, h: 1 }] } }, ...templates.templates], initialTemplate, (id) => { initialTemplate = id; drawTemplates(); });
+  const autoTpl = { id: "", name: "Otomatis", description: "Susunan video standar otomatis setelah klip dibuat.", preview: { zones: [{ role: "facecam", x: 0, y: 0, w: 1, h: 1 }] } };
+  const allTemplates = [autoTpl, ...templates.templates];
+  const syncLayoutSummary = () => {
+    const cur = allTemplates.find((t) => t.id === initialTemplate) || autoTpl;
+    if (els.layoutName) els.layoutName.textContent = typeof window.tr === "function" ? window.tr(cur.name) : cur.name;
+    if (els.layoutMini) {
+      els.layoutMini.replaceChildren(...(cur.preview?.zones || []).map((z) =>
+        el("i", { class: "zone zone-" + z.role.replace(/[^a-z0-9_-]/gi, "") + (z.shape === "circle" ? " round" : ""), style: zoneStyle(z) })));
+    }
+  };
+  const drawTemplates = () => {
+    templateTiles(els.homeTemplates, allTemplates, initialTemplate, (id) => { initialTemplate = id; syncLayoutSummary(); drawTemplates(); });
+    syncLayoutSummary();
+  };
   drawTemplates();
+  const setDrawer = (kind) => {
+    const layOpen = kind === "layout" ? els.layoutDrawer.hidden : false;
+    const advOpen = kind === "adv" ? els.advDrawer.hidden : false;
+    if (els.layoutDrawer && els.layoutToggle) {
+      els.layoutDrawer.hidden = !layOpen;
+      els.layoutToggle.setAttribute("aria-expanded", String(layOpen));
+    }
+    if (els.advDrawer && els.advToggle) {
+      els.advDrawer.hidden = !advOpen;
+      els.advToggle.setAttribute("aria-expanded", String(advOpen));
+    }
+  };
+  if (els.layoutToggle) ctx.on(els.layoutToggle, "click", () => setDrawer("layout"));
+  if (els.advToggle) ctx.on(els.advToggle, "click", () => setDrawer("adv"));
   const postBox = el("div", { class: "stack" });
   $("#direction", root.root).parentElement.after(postBox);
   const posts = postFields(ctx, postBox);
@@ -1008,13 +1076,14 @@ VIEWS.new = async (root, ctx) => {
 
 VIEWS.studio = async (root, ctx, { pid, cid }) => {
   const { els } = root;
-  const emptyHeader = el("div", { class: "tb-title" }, el("a", { class: "btn ghost small", href: "#/new", text: "Beranda" }), el("b", { text: "Studio Klip" }));
-  const emptyActions = el("div", { class: "tb-acts" }, el("a", { class: "btn ghost small", href: "#/brand", text: "Brand Kit" }), el("a", { class: "btn ghost small", href: "#/models", text: "Pengaturan" }));
+  const emptyHeader = el("div", { class: "tb-title" }, el("b", { text: "Studio Klip" }));
+  const emptyActions = el("div", { class: "tb-acts" });
   Header.use(ctx, { mid: emptyHeader, acts: emptyActions });
   const collection = template("t-project");
   root.clipState = new Map();
   els.collection.append(collection.root);
-  const tools = el("details", { class: "studio-project-tools" }, el("summary", { text: "Project & Aksi" }));
+  const tools = el("details", { class: "studio-project-tools" },
+    el("summary", {}, "Project & Aksi", el("span", { class: "tb-chev", "aria-hidden": "true", innerHTML: icon("chevron-down") })));
   const toolsBody = el("div", { class: "stack" }); tools.append(toolsBody);
   collection.toolsBody = toolsBody;
   const tabBar = el("div", { class: "seg studio-tools-tabs", role: "tablist", "aria-label": "Kategori project" });
@@ -1051,6 +1120,12 @@ VIEWS.studio = async (root, ctx, { pid, cid }) => {
   $("#tb-acts").prepend(tools);
   ctx.defer(() => tools.remove());
   ctx.on(document, "pointerdown", (event) => { if (!tools.contains(event.target)) tools.open = false; });
+  ctx.on(tools, "toggle", () => {
+    if (tools.open) $(".topbar")?.querySelectorAll("[data-menu][aria-expanded=true]").forEach((btn) => {
+      btn.setAttribute("aria-expanded", "false");
+      if (btn.nextElementSibling) btn.nextElementSibling.hidden = true;
+    });
+  });
   ctx.on(tools, "keydown", (event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); tools.open = false; tools.firstElementChild.focus(); } });
   const manual = collection.els.addform.closest("details");
   manual.className = "studio-addclip";
@@ -1079,11 +1154,15 @@ VIEWS.studio = async (root, ctx, { pid, cid }) => {
   collection.els.cards.before(bulk, manual);
   let editor = null, editorCtx = null, active = "", project = null, opening = false, mounted = false;
   const library = (name) => {
-    for (const key of ["clips", "transcript", "assets"]) {
+    for (const key of ["clips", "transcript", "assets", "sfx"]) {
       const panel = key === "clips" ? els.collection : els[key];
+      if (!panel) continue;
       panel.hidden = key !== name;
       const button = root.root.querySelector('[data-library="' + key + '"]');
-      button.setAttribute("aria-selected", String(key === name)); button.tabIndex = key === name ? 0 : -1;
+      if (button) {
+        button.setAttribute("aria-selected", String(key === name));
+        button.tabIndex = key === name ? 0 : -1;
+      }
     }
   };
   ctx.on(root.root.querySelector(".studio-rail"), "click", (event) => { const button = event.target.closest("[data-library]"); if (button) library(button.dataset.library); });
@@ -1115,7 +1194,7 @@ VIEWS.studio = async (root, ctx, { pid, cid }) => {
       await editorCtx?.dispose();
       if (!ctx.alive) return;
       if (editor) { killMedia(editor.root); editor.root.remove(); }
-      els.transcript.replaceChildren(); els.assets.replaceChildren();
+      els.transcript.replaceChildren(); els.assets.replaceChildren(); els.sfx?.replaceChildren();
       editor = template("t-editor"); editorCtx = context();
       emptyHeader.hidden = emptyActions.hidden = true;
       editor.studio = root;
@@ -1145,7 +1224,7 @@ VIEWS.studio = async (root, ctx, { pid, cid }) => {
       active = ""; editorCtx?.dispose(); editorCtx = null;
       emptyHeader.hidden = emptyActions.hidden = false;
       if (editor) { killMedia(editor.root); editor.root.remove(); editor = null; }
-      els.transcript.replaceChildren(); els.assets.replaceChildren();
+      els.transcript.replaceChildren(); els.assets.replaceChildren(); els.sfx?.replaceChildren();
       els.workspace.replaceChildren(el("div", { class: "empty", text: "Belum ada klip. Cari momen atau tambahkan klip dari Alat project." }));
     }
     if (mounted && (!active || !project.clips.some((c) => c.id === active))) root.openClip(cid && project.clips.some((c) => c.id === cid) ? cid : project.clips[0]?.id);
@@ -1719,7 +1798,7 @@ VIEWS.history = async (root, ctx) => {
           el("div", { class: "meta" }, el("span", { text: clock(p.duration) + " · " + p.clip_count + " klip · " + p.render_count + " hasil Export" }), el("span", { class: "badge" + badge, text: statusLabel })),
           el("span", { class: "hint", text: new Date(p.updated).toLocaleString() })),
         el("div", { class: "foot" },
-          el("a", { class: "btn primary small", href: "#/p/" + p.id, text: "Buka" }),
+          el("a", { class: "btn small", href: "#/p/" + p.id, text: "Buka" }),
           el("button", { class: "btn ghost small", type: "button", text: "Ganti nama", "data-act": "rename" }),
           el("span", { style: "flex:1" }),
           el("button", { class: "btn ghost small danger", type: "button", text: "Hapus", "data-act": "delete" }))));
