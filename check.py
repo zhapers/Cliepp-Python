@@ -1618,8 +1618,11 @@ def test_model_fallback() -> None:
           job.result["model"] == "second" and job.status == "done" and llm.on_model.get() is None)
     with patch.object(llm.urllib.request, "urlopen", return_value=reply()) as call:
         llm.chat(config.Settings(provider="anthropic", model="claude-opus-5-5", api_key="test"), [])
+    chat_headers = {k.lower(): v for k, v in call.call_args.args[0].header_items()}
     check("anthropic compatibility payload", json.loads(call.call_args.args[0].data) == {
-        "model": "claude-opus-5-5", "messages": [], "stream": False})
+        "model": "claude-opus-5-5", "messages": [], "stream": False}
+          and chat_headers.get("user-agent", "").startswith("Cliepp/")
+          and chat_headers.get("accept") == "application/json")
     with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {}, clear=False):
         for key in list(os.environ):
             if key.startswith("LLM_"):
@@ -1643,7 +1646,16 @@ def test_model_fallback() -> None:
             headers = {key.lower(): value for key, value in request.call_args.args[0].header_items()}
             check("anthropic model list headers", result.json()["models"] == ["claude-test"] and
                   headers["x-api-key"] == "test-key" and headers["anthropic-version"] == "2023-06-01" and
+                  headers.get("user-agent", "").startswith("Cliepp/") and
+                  headers.get("accept") == "application/json" and
                   request.call_args.args[0].full_url.endswith("/models?limit=1000"))
+            http_err = urllib.error.HTTPError("https://api.groq.com/openai/v1/models", 403, "Forbidden", {},
+                                              io.BytesIO(b"secret-key-99 blocked by waf"))
+            with patch.object(web.urllib.request, "urlopen", side_effect=http_err):
+                err_res = client.post("/api/settings/models", json={"provider": "groq", "api_key": "secret-key-99"}).json()
+            check("model list HTTPError surfaces detail and redacts key",
+                  not err_res["ok"] and "HTTP 403" in err_res["message"]
+                  and "secret-key-99" not in err_res["message"] and "*** blocked by waf" in err_res["message"])
             with patch.object(web.urllib.request, "urlopen", return_value=io.BytesIO(b'{"data":[]}')) as request:
                 client.post("/api/settings/models", json={"provider": "custom", "base_url": "https://api.anthropic.com/v1",
                                                         "api_key": "test-key"})
