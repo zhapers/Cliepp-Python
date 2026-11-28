@@ -144,25 +144,46 @@ const outSize = (fmt) => OUT_SIZE[fmt] || [1080, 1920];
 // <preset-pure>
 const STYLE_PRESETS = {
   caption: [
-    { id: "clean", name: "Clean", patch: { font: "Arial", size: 62, bold: false, color: "#FFFFFF", active_color: "#FFFFFF", outline: 0, shadow: 2, shadow_blur: 1, max_words: 6, animation: "none" } },
-    { id: "bold", name: "Bold", patch: { font: "Arial Black", size: 92, bold: true, outline: 7, max_words: 3, animation: "none" } },
-    { id: "highlight", name: "Highlight", patch: { font: "Arial", size: 80, bold: true, color: "#FFFFFF", active_color: "#237A57", active_mode: "box", outline: 0, shadow: 0, max_words: 4, animation: "none" } },
-    { id: "karaoke", name: "Karaoke", patch: { font: "Arial Black", size: 84, active_color: "#FFD166", outline: 4, max_words: 4, animation: "none" } },
-    { id: "typewriter", name: "Typewriter", patch: { font: "Consolas", size: 66, bold: false, active_mode: "none", outline: 2, shadow: 0, max_words: 4, animation: "typewriter" } },
-    { id: "serif", name: "Serif", patch: { font: "Georgia", size: 60, bold: false, active_mode: "none", outline: 0, shadow: 2, max_words: 5, animation: "none" } },
-    { id: "handwritten", name: "Handwritten", patch: { font: "Ink Free", font_fallbacks: ["Ink Free", "Segoe Script", "Segoe Print", "Bradley Hand ITC"], size: 82, bold: false, active_mode: "none", outline: 2, shadow: 1, max_words: 4, animation: "none" } },
-    { id: "neon", name: "Neon", patch: { font: "Arial", size: 94, bold: true, active_mode: "none", fill: false, outline_color: "#64F5CF", outline: 2, shadow: 0, max_words: 3, animation: "none" } },
-    { id: "glow", name: "Pijar", patch: { font: "Arial", size: 84, bold: true, color: "#FFFFFF", active_color: "#F5C451", outline_color: "#196080", outline: 2, shadow: 4, shadow_blur: 8, max_words: 3, animation: "none" } },
-    { id: "comic", name: "Komik", patch: { font: "Arial", size: 92, bold: true, color: "#F5C451", active_color: "#FFFFFF", outline_color: "#0B0C0E", outline: 6, shadow: 3, max_words: 3, animation: "pop" } },
+    { id: "clean", name: "Clean", category: "podcast", patch: { font: "Arial", size: 62, bold: false, color: "#FFFFFF", active_color: "#FFFFFF", outline: 0, shadow: 2, shadow_blur: 1, max_words: 6, animation: "none" } },
+    { id: "bold", name: "Bold", category: "viral", patch: { font: "Arial Black", size: 92, bold: true, outline: 7, max_words: 3, animation: "none" } },
+    { id: "highlight", name: "Highlight", category: "podcast", patch: { font: "Arial", size: 80, bold: true, color: "#FFFFFF", active_color: "#237A57", active_mode: "box", outline: 0, shadow: 0, max_words: 4, animation: "none" } },
+    { id: "karaoke", name: "Karaoke", category: "viral", patch: { font: "Arial Black", size: 84, active_color: "#FFD166", outline: 4, max_words: 4, animation: "none" } },
+    { id: "typewriter", name: "Typewriter", category: "sinematik", patch: { font: "Consolas", size: 66, bold: false, active_mode: "none", outline: 2, shadow: 0, max_words: 4, animation: "typewriter" } },
+    { id: "serif", name: "Serif", category: "sinematik", patch: { font: "Georgia", size: 60, bold: false, active_mode: "none", outline: 0, shadow: 2, max_words: 5, animation: "none" } },
+    { id: "handwritten", name: "Handwritten", category: "sinematik", patch: { font: "Ink Free", font_fallbacks: ["Ink Free", "Segoe Script", "Segoe Print", "Bradley Hand ITC"], size: 82, bold: false, active_mode: "none", outline: 2, shadow: 1, max_words: 4, animation: "none" } },
+    { id: "neon", name: "Neon", category: "gaming", patch: { font: "Arial", size: 94, bold: true, active_mode: "none", fill: false, outline_color: "#64F5CF", outline: 2, shadow: 0, max_words: 3, animation: "none" } },
+    { id: "glow", name: "Pijar", category: "gaming", patch: { font: "Arial", size: 84, bold: true, color: "#FFFFFF", active_color: "#F5C451", outline_color: "#196080", outline: 2, shadow: 4, shadow_blur: 8, max_words: 3, animation: "none" } },
+    { id: "comic", name: "Komik", category: "viral", patch: { font: "Arial", size: 92, bold: true, color: "#F5C451", active_color: "#FFFFFF", outline_color: "#0B0C0E", outline: 6, shadow: 3, max_words: 3, animation: "pop" } },
+    { id: "hormozi", name: "Hormozi", category: "viral", patch: { font: "Impact", font_fallbacks: ["Impact", "Arial Black"], size: 96, bold: true, case: "upper", color: "#FFFFFF", active_color: "#FFE600", outline_color: "#0C0C0E", outline: 8, shadow: 3, max_words: 2, animation: "slam" } },
+    { id: "mrbeast", name: "MrBeast", category: "viral", patch: { font: "Impact", font_fallbacks: ["Impact", "Arial Black"], size: 104, bold: true, case: "upper", color: "#FFFFFF", active_color: "#39FF14", outline_color: "#0A0C0E", outline: 9, shadow: 4, max_words: 2, animation: "bounce" } },
+    { id: "iman", name: "Iman Aesthetic", category: "sinematik", patch: { font: "Georgia", size: 74, bold: true, color: "#F5F5F5", active_color: "#F5C451", outline_color: "#0C0C0E", outline: 0, shadow: 3, shadow_blur: 5, max_words: 4, animation: "blur_in" } },
+    { id: "abdaal", name: "Ali Clean Box", category: "podcast", patch: { font: "Segoe UI", font_fallbacks: ["Segoe UI", "Arial"], size: 74, bold: true, color: "#FFFFFF", active_color: "#2563EB", active_mode: "box", outline: 0, shadow: 0, max_words: 4, animation: "rise" } },
+    { id: "gaming_rgb", name: "Gaming Cyber", category: "gaming", patch: { font: "Impact", font_fallbacks: ["Impact", "Arial Black"], size: 94, bold: true, case: "upper", color: "#FFFFFF", active_color: "#00F0FF", outline_color: "#0A192F", outline: 7, shadow: 3, shadow_blur: 6, max_words: 2, animation: "shake" } },
+    { id: "podcast_pro", name: "Podcast Pro", category: "podcast", patch: { font: "Bahnschrift", font_fallbacks: ["Bahnschrift", "Segoe UI", "Arial"], size: 76, bold: true, color: "#EAECEF", active_color: "#FFD166", outline_color: "#101418", outline: 3, shadow: 2, max_words: 4, animation: "slide_left" } },
+    { id: "fire_red", name: "Alert Merah", category: "viral", patch: { font: "Arial Black", size: 92, bold: true, case: "upper", color: "#FFFFFF", active_color: "#DC2626", active_mode: "box", outline: 0, shadow: 0, max_words: 2, animation: "pop" } },
+    { id: "kpop_dream", name: "K-Pop Dream", category: "sinematik", patch: { font: "Trebuchet MS", font_fallbacks: ["Trebuchet MS", "Segoe UI", "Arial"], size: 76, bold: true, color: "#FFF5FA", active_color: "#FF7AD9", outline_color: "#3B0764", outline: 3, shadow: 3, shadow_blur: 8, max_words: 4, animation: "glow_pulse" } },
+    { id: "cinema_sub", name: "Film Serif", category: "sinematik", patch: { font: "Georgia", size: 58, bold: false, color: "#F8FAFC", active_color: "#F8FAFC", active_mode: "none", outline_color: "#0C0C0E", outline: 2, shadow: 2, shadow_blur: 2, max_words: 6, animation: "fade" } },
+    { id: "tiktok_pill", name: "Violet Box", category: "viral", patch: { font: "Segoe UI Black", font_fallbacks: ["Segoe UI Black", "Arial Black"], size: 82, bold: true, color: "#FFFFFF", active_color: "#7C3AED", active_mode: "box", outline: 0, shadow: 0, max_words: 3, animation: "zoom" } },
   ],
   hook: [
-    { id: "slam", name: "Slam", patch: { animation: "slam", duration: 3.25, shape: "outline", font: "Arial", color: "#FFD166", box: "#100F0E", size: 100, y: .5 } },
-    { id: "sticker", name: "Sticker", patch: { shape: "sticker", color: "#161616", box: "#FFFFFF", size: 88, padding: .18, radius: .08, tilt: -3 } },
-    { id: "banner", name: "Banner", patch: { shape: "banner", color: "#FFFFFF", box: "#193C34", size: 78, padding: .22, y: .1 } },
-    { id: "bubble", name: "Bubble", patch: { shape: "bubble", color: "#161616", box: "#FFFFFF", size: 78, padding: .22, radius: .35 } },
-    { id: "big", name: "Big type", patch: { shape: "none", color: "#FFFFFF", size: 160, letter_spacing: 0 } },
-    { id: "marker", name: "Marker", patch: { shape: "marker", color: "#FFFFFF", box: "#287C61", size: 96, padding: .05 } },
-    { id: "pill", name: "Pill", patch: { shape: "pill", color: "#151515", box: "#FFD166", size: 54, padding: .3, radius: 1 } },
+    { id: "slam", name: "Slam", category: "viral", recommended_sfx: "slam_hit", patch: { animation: "slam", duration: 3.25, shape: "outline", font: "Arial", color: "#FFD166", box: "#100F0E", size: 100, y: .5 } },
+    { id: "sticker", name: "Sticker", category: "viral", recommended_sfx: "pop_bubble", patch: { shape: "sticker", color: "#161616", box: "#FFFFFF", size: 88, padding: .18, radius: .08, tilt: -3 } },
+    { id: "banner", name: "Banner", category: "podcast", recommended_sfx: "swoosh_soft", patch: { shape: "banner", color: "#FFFFFF", box: "#193C34", size: 78, padding: .22, y: .1 } },
+    { id: "bubble", name: "Bubble", category: "viral", recommended_sfx: "pop_bubble", patch: { shape: "bubble", color: "#161616", box: "#FFFFFF", size: 78, padding: .22, radius: .35 } },
+    { id: "big", name: "Big type", category: "sinematik", recommended_sfx: "boom_impact", patch: { shape: "none", color: "#FFFFFF", size: 160, letter_spacing: 0 } },
+    { id: "marker", name: "Marker", category: "podcast", recommended_sfx: "ding_chime", patch: { shape: "marker", color: "#FFFFFF", box: "#287C61", size: 96, padding: .05 } },
+    { id: "pill", name: "Pill", category: "podcast", recommended_sfx: "notify_ping", patch: { shape: "pill", color: "#151515", box: "#FFD166", size: 54, padding: .3, radius: 1 } },
+    { id: "breaking", name: "Breaking News", category: "viral", recommended_sfx: "news_alert", patch: { animation: "slide_down", shape: "banner", font: "Arial Black", color: "#FFFFFF", box: "#DC2626", size: 76, padding: .22, y: .14 } },
+    { id: "hormozi_hook", name: "Hormozi Punch", category: "viral", recommended_sfx: "boom_impact", patch: { animation: "slam", duration: 3.0, shape: "outline", font: "Impact", color: "#FFE600", box: "#0C0C0E", size: 108, y: .26 } },
+    { id: "red_alert", name: "Peringatan", category: "viral", recommended_sfx: "vine_boom", patch: { animation: "shake", shape: "pill", font: "Arial Black", color: "#FFFFFF", box: "#E11D48", size: 62, padding: .28, radius: 1, y: .16 } },
+    { id: "podcast_q", name: "Topik Podcast", category: "podcast", recommended_sfx: "whoosh_fast", patch: { animation: "slide_up", shape: "block", font: "Bahnschrift", color: "#111318", box: "#F5F6F8", size: 72, padding: .22, radius: .18, y: .18 } },
+    { id: "tape_gold", name: "Label Emas", category: "viral", recommended_sfx: "pop_bubble", patch: { animation: "pop", shape: "box", font: "Arial Black", color: "#0C0C0E", box: "#F5C451", size: 78, padding: .14, radius: .08, tilt: -2, y: .2 } },
+    { id: "gamer_clutch", name: "Gaming Clutch", category: "gaming", recommended_sfx: "glitch_cut", patch: { animation: "shake", shape: "outline", font: "Impact", color: "#00F0FF", box: "#09111E", size: 104, y: .22 } },
+    { id: "cinema_title", name: "Judul Sinematik", category: "sinematik", recommended_sfx: "riser_whoosh", patch: { animation: "blur_in", shape: "none", font: "Georgia", color: "#F8FAFC", box: "#000000", size: 86, letter_spacing: 6, y: .22 } },
+    { id: "dark_glass", name: "Kartu Gelap", category: "podcast", recommended_sfx: "swoosh_soft", patch: { animation: "blur_in", shape: "block", font: "Segoe UI", color: "#FFFFFF", box: "#0B0C0E", box_opacity: .72, size: 70, padding: .24, radius: .28, y: .18 } },
+    { id: "green_hack", name: "Sorot Hijau", category: "podcast", recommended_sfx: "ding_chime", patch: { animation: "bounce", shape: "marker", font: "Arial Black", color: "#FFFFFF", box: "#16A34A", size: 88, padding: .08, y: .2 } },
+    { id: "meme_quote", name: "Balon Meme", category: "viral", recommended_sfx: "notify_ping", patch: { animation: "pop", shape: "bubble", font: "Segoe UI", color: "#111111", box: "#FFFFFF", size: 68, padding: .24, radius: .25, y: .2 } },
+    { id: "neon_violet", name: "Neon Violet", category: "gaming", recommended_sfx: "camera_shutter", patch: { animation: "slide_up", shape: "pill", font: "Arial Black", color: "#FFFFFF", box: "#7C3AED", size: 64, padding: .26, radius: 1, y: .18 } },
   ],
 };
 function presetPatch(kind, preset, fonts = null) {
@@ -185,11 +206,11 @@ function validatePresetStyle(kind, style) {
   const font = (v) => typeof v === "string" && !!v.trim() && v.length <= 80 && !/[,\r\n\\{}]/.test(v);
   if (!font(style.font) || !color(style.color)) return false;
   if (kind === "hook") return ["box", "block", "outline", "none", "sticker", "banner", "bubble", "marker", "pill"].includes(style.shape)
-    && ["none", "slam", "bounce"].includes(style.animation ?? "none") && color(style.box) && number(style.size, 20, 200) && number(style.tilt ?? 0, -15, 15) && number(style.radius, 0, 1) && number(style.padding, 0, .5);
+    && ["none", "slam", "bounce", "pop", "slide_up", "slide_down", "blur_in", "shake"].includes(style.animation ?? "none") && color(style.box) && number(style.size, 20, 200) && number(style.tilt ?? 0, -15, 15) && number(style.radius, 0, 1) && number(style.padding, 0, .5);
   return color(style.active_color) && color(style.outline_color) && number(style.size, 1, 500)
     && number(style.outline, 0, 50) && number(style.shadow, 0, 50) && number(style.shadow_blur ?? 0, 0, 10)
     && ["none", "color", "box"].includes(style.active_mode ?? "color") && typeof (style.fill ?? true) === "boolean"
-    && ["none", "pop", "bounce", "fade", "rise", "zoom", "type", "typewriter"].includes(style.animation)
+    && ["none", "pop", "bounce", "fade", "rise", "zoom", "type", "typewriter", "slam", "slide_left", "slide_right", "blur_in", "shake", "glow_pulse"].includes(style.animation)
     && number(style.max_words, 1, 6) && (!style.font_fallbacks || Array.isArray(style.font_fallbacks) && style.font_fallbacks.length <= 8 && style.font_fallbacks.every(font));
 }
 function captionWordPreview(style, override = {}, active = false, scale = 1) {
@@ -218,21 +239,47 @@ function hookSlamFrame(t, duration = 3.25, out = {}) {
 }
 // </preset-pure>
 
+const PRESET_CATS = [
+  ["all", "Semua"],
+  ["viral", "Viral"],
+  ["podcast", "Podcast"],
+  ["gaming", "Gaming"],
+  ["sinematik", "Sinematik"],
+];
+
 function presetPicker(kind, onPick, ctx = null) {
   const { root, els } = template("t-preset-picker");
   root.setAttribute("aria-label", kind === "caption" ? "Gaya caption" : "Gaya hook");
   const fonts = CONFIG.fonts || [], buttons = [];
+  let activeCat = "all";
+  const catBar = el("div", { class: "preset-cats", role: "tablist", "aria-label": "Kategori gaya" });
+  const paintCats = () => {
+    catBar.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.cat === activeCat)));
+    for (const b of buttons) {
+      b.hidden = activeCat !== "all" && b.dataset.category !== activeCat;
+      if (!b.hidden) b._paintPreset?.();
+    }
+  };
+  for (const [id, label] of PRESET_CATS) {
+    if (id !== "all" && !STYLE_PRESETS[kind].some((p) => p.category === id)) continue;
+    const cb = el("button", { type: "button", class: "chip", "data-cat": id, text: label, "aria-pressed": String(id === activeCat) });
+    const onCat = () => { activeCat = id; paintCats(); };
+    if (ctx) ctx.on(cb, "click", onCat); else cb.addEventListener("click", onCat);
+    catBar.append(cb);
+  }
+  if (catBar.children.length > 2) els.tiles.before(catBar);
   for (const preset of STYLE_PRESETS[kind]) {
     let patch;
     try { patch = presetPatch(kind, preset, fonts); } catch { continue; }
-    const button = el("button", { class: "preset-tile", type: "button", "aria-pressed": "false", "data-preset": preset.id });
+    const button = el("button", { class: "preset-tile", type: "button", "aria-pressed": "false", "data-preset": preset.id, "data-category": preset.category || "viral" });
     const sample = el("span", { class: "preset-sample", "aria-hidden": "true" });
     const s = { ...(kind === "caption" ? DEFAULT_STYLE : HOOK_DEFAULT), ...patch };
     if (kind === "caption") {
       sample.style.fontFamily = '"' + s.font + '"';
       const baseSize = Math.min(13.5, Math.max(11, s.size * .125));
       sample.style.fontSize = baseSize + "px";
-      ["Momen", "paling", "seru"].slice(0, Math.min(s.max_words, 3)).forEach((text, i) => sample.append(el("span", { class: "preset-word", text: text, style: "" })));
+      const toCase = s.case === "upper" ? (t) => t.toUpperCase() : s.case === "lower" ? (t) => t.toLowerCase() : (t) => t;
+      ["Momen", "paling", "seru"].slice(0, Math.min(s.max_words, 3)).forEach((text) => sample.append(el("span", { class: "preset-word", text: toCase(text), style: "" })));
       [...sample.children].forEach((node, i) => Object.assign(node.style, captionWordPreview(s, {}, i === 1, .125)));
       button._paintPreset = () => {
         if (!sample.clientWidth) return;
@@ -251,7 +298,18 @@ function presetPicker(kind, onPick, ctx = null) {
         paintHook(node, { ...s, y: .5 }, "Jangan lewatkan", Math.min(.105, Math.max(.07, stage.clientWidth / 1200)));
       };
     }
-    const labels = { clean: "Bersih", bold: "Tebal", highlight: "Kotak", typewriter: "Mesin ketik", serif: "Serif", handwritten: "Tulisan tangan", neon: "Neon", glow: "Pijar", comic: "Komik", slam: "Hentak", sticker: "Stiker", banner: "Banner", bubble: "Balon", big: "Teks besar", marker: "Stabilo", pill: "Kapsul" };
+    const labels = {
+      clean: "Bersih", bold: "Tebal", highlight: "Kotak", typewriter: "Mesin ketik", serif: "Serif",
+      handwritten: "Tulisan tangan", neon: "Neon", glow: "Pijar", comic: "Komik",
+      hormozi: "Hormozi", mrbeast: "MrBeast", iman: "Iman Aesthetic", abdaal: "Ali Clean Box",
+      gaming_rgb: "Gaming Cyber", podcast_pro: "Podcast Pro", fire_red: "Alert Merah",
+      kpop_dream: "K-Pop Dream", cinema_sub: "Film Serif", tiktok_pill: "Violet Box",
+      slam: "Hentak", sticker: "Stiker", banner: "Banner", bubble: "Balon", big: "Teks besar", marker: "Stabilo", pill: "Kapsul",
+      breaking: "Breaking News", hormozi_hook: "Hormozi Punch", red_alert: "Peringatan",
+      podcast_q: "Topik Podcast", tape_gold: "Label Emas", gamer_clutch: "Gaming Clutch",
+      cinema_title: "Judul Sinematik", dark_glass: "Kartu Gelap", green_hack: "Sorot Hijau",
+      meme_quote: "Balon Meme", neon_violet: "Neon Violet",
+    };
     button.append(sample, el("span", { class: "preset-name", text: labels[preset.id] || preset.name }));
     const pick = () => { onPick(presetPatch(kind, preset, fonts), preset); };
     if (ctx) ctx.on(button, "click", pick); else button.addEventListener("click", pick);
@@ -682,8 +740,32 @@ function paintHook(node, hook, text, px) {
   node.style.transform = "translate(-50%,-50%)" + (s.tilt ? " rotate(" + -s.tilt + "deg)" : "");
   node.replaceChildren(canvas);
   node._slam = slam ? { state: {}, px, duration: s.duration } : null;
-  canvas.className = s.animation === "bounce" ? "a-bounce" : "";
+  const hookClassMap = { bounce: "a-bounce", pop: "a-hook-pop", slide_up: "a-hook-slide-up", slide_down: "a-hook-slide-down", blur_in: "a-hook-blur-in", shake: "a-hook-shake" };
+  canvas.className = hookClassMap[s.animation] || "";
   canvas.style.transform = ""; canvas.style.filter = ""; canvas.style.opacity = "";
+}
+
+let _sfxLibCache = null;
+let _sfxLibPromise = null;
+let _sfxAudio = null;
+async function loadSfxLibrary() {
+  if (_sfxLibCache) return _sfxLibCache;
+  if (!_sfxLibPromise) {
+    _sfxLibPromise = api("/api/sfx/library").then((data) => {
+      _sfxLibCache = data?.sfx || [];
+      return _sfxLibCache;
+    }).catch((err) => { _sfxLibPromise = null; throw err; });
+  }
+  return _sfxLibPromise;
+}
+function playSfxPreview(url) {
+  if (!url) return;
+  try {
+    if (_sfxAudio) { _sfxAudio.pause(); _sfxAudio.currentTime = 0; }
+    else _sfxAudio = new Audio();
+    _sfxAudio.src = url;
+    _sfxAudio.play().catch(() => {});
+  } catch {}
 }
 
 function animateHook(node, elapsed) {
