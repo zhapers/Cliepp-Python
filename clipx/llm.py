@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, urlsplit
 
+from . import __version__
 from .config import Settings
 from .hook import score as score_hook
 from .media import Cancelled
@@ -221,7 +222,12 @@ def chat(
         request = urllib.request.Request(
             settings.base_url.rstrip("/") + "/chat/completions",
             data=json.dumps({"model": model, "messages": messages, "stream": False}).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {settings.api_key or 'none'}"},
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": f"Cliepp/{__version__}",
+                "Authorization": f"Bearer {settings.api_key or 'none'}",
+            },
             method="POST",
         )
         retryable = True

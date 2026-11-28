@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 from urllib.parse import urlsplit, quote
 from datetime import datetime, timedelta
@@ -519,7 +520,11 @@ def _draft(body) -> Settings:
 def list_models(body: LLMSettings):
     body.model = body.model or "-"
     draft = _draft(body)
-    headers = {"Authorization": f"Bearer {draft.api_key or 'none'}"}
+    headers = {
+        "Authorization": f"Bearer {draft.api_key or 'none'}",
+        "Accept": "application/json",
+        "User-Agent": f"Cliepp/{__version__}",
+    }
     suffix = ""
     if draft.provider == "anthropic" or urlsplit(draft.base_url).hostname == "api.anthropic.com":
         headers.update({"x-api-key": draft.api_key, "anthropic-version": "2023-06-01"})
@@ -529,6 +534,12 @@ def list_models(body: LLMSettings):
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             data = json.loads(response.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", "replace")[:240].strip()
+        if draft.api_key:
+            detail = detail.replace(draft.api_key, "***")
+        msg = f"HTTP {error.code}: {detail}" if detail else str(error)
+        return {"ok": False, "models": [], "message": f"Could not list models ({msg})"[:240]}
     except (OSError, ValueError) as error:
         return {"ok": False, "models": [], "message": f"Could not list models: {str(error)[:200]}"}
     items = data.get("data", data) if isinstance(data, dict) else data
