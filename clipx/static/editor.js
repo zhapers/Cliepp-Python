@@ -6120,7 +6120,11 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   ctx.on(els.lgap, "input", () => { const gap = Number(els.lgap.value); setLay({ gap, panes: reDst(clip.crop.layout, gap) }); });
   ctx.on(els.lrad, "input", () => setLay({ radius: Number(els.lrad.value) }));
   ctx.on(els.lbor, "input", () => setLay({ border: Number(els.lbor.value) }));
-  const setPaneSrc = (i, src, persist) => setLay({ panes: clip.crop.layout.panes.map((p, k) => k === i ? { ...p, src } : p) }, persist);
+  const setPaneSrc = (i, src, persist) => setLay({ panes: clip.crop.layout.panes.map((p, k) => {
+    if (k !== i) return p;
+    const { track, ...rest } = p;
+    return { ...rest, src };
+  }) }, persist);
   let lDrag = null;
   ctx.on(els.lpick, "pointerdown", (event) => {
     const node = event.target.closest("[data-l]");
@@ -6596,26 +6600,29 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     setPaneDst(i, lclamp(next), true);
   });
 
-  // Face track per pane: POST track-face with the pane's src box (sync, may 429/504). Cancel aborts the request.
+  // Face track per pane: locks onto target in pane's src box at current frame, tracks across full frame.
   let trackSig = "";
+  const buildTrackRows = (L) => L.panes.map((p, i) => {
+    const busy = trackCtl.has(i), n = p.track ? p.track.keys.length : 0;
+    const tag = el("b", { class: "ltrack-l", text: "ABCD"[i] });
+    tag.style.setProperty("--c", LCOL[i]);
+    return el("div", { class: "ltrack-row" }, tag,
+      el("span", { class: "hint ltrack-s", text: busy ? "Melacak..." : n ? "Terkunci \u00B7 " + n + " frame" : "Belum dikunci" }),
+      busy
+        ? el("button", { class: "btn small", type: "button", text: "Batal", "data-tcancel": String(i), "aria-label": "Batalkan pelacakan panel " + "ABCD"[i] })
+        : el("button", { class: "btn small", type: "button", "data-ttrack": String(i), text: n ? "Lacak ulang" : "Kunci & lacak", "aria-label": "Lacak wajah di panel " + "ABCD"[i] }),
+      n && !busy ? el("button", { class: "btn ghost small", type: "button", text: "Lepas", "data-tclear": String(i), "aria-label": "Hapus pelacakan panel " + "ABCD"[i] }) : "");
+  });
   const drawTrackUi = () => {
     const L = clip.crop.layout;
-    const sig = L.panes.map((p, i) => (trackCtl.has(i) ? "b" : "") + (p.track ? p.track.keys.length : 0)).join(",");
+    const sig = clip.crop.mode + ":" + L.panes.map((p, i) => (trackCtl.has(i) ? "b" : "") + (p.track ? p.track.keys.length : 0)).join(",");
     if (sig === trackSig) return;
     trackSig = sig;
-    els.ltrack.replaceChildren(...L.panes.map((p, i) => {
-      const busy = trackCtl.has(i), n = p.track ? p.track.keys.length : 0;
-      const tag = el("b", { class: "ltrack-l", text: "ABCD"[i] });
-      tag.style.setProperty("--c", LCOL[i]);
-      return el("div", { class: "ltrack-row" }, tag,
-        el("span", { class: "hint ltrack-s", text: busy ? "Melacak..." : n ? "Dilacak, " + n + " titik" : "Belum dilacak" }),
-        busy
-          ? el("button", { class: "btn small", type: "button", text: "Batal", "data-tcancel": String(i), "aria-label": "Batalkan pelacakan panel " + "ABCD"[i] })
-          : el("button", { class: "btn small", type: "button", "data-ttrack": String(i), text: "Lacak wajah", "aria-label": "Lacak wajah di panel " + "ABCD"[i] }),
-        n && !busy ? el("button", { class: "btn ghost small", type: "button", text: "Hapus pelacakan", "data-tclear": String(i), "aria-label": "Hapus pelacakan panel " + "ABCD"[i] }) : "");
-    }));
+    els.ltrack.replaceChildren(...buildTrackRows(L));
+    if (els.ltrackQuick) els.ltrackQuick.replaceChildren(...buildTrackRows(L));
+    if (els.ltrackQuickWrap) els.ltrackQuickWrap.hidden = clip.crop.mode !== "layout" || !L.panes.length;
   };
-  ctx.on(els.ltrack, "click", async (event) => {
+  const onTrackClick = async (event) => {
     const b = event.target.closest("button");
     if (!b) return;
     if ("tcancel" in b.dataset) { const ctl = trackCtl.get(Number(b.dataset.tcancel)); if (ctl) ctl.abort(); return; }
@@ -6634,12 +6641,13 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     trackCtl.set(i, ctl);
     drawTrackUi();
     say(els.msg, null, "Melacak wajah di panel " + "ABCD"[i] + "...");
+    const refTime = Math.max(0, Math.min(len(), (Number.isFinite(video.currentTime) ? video.currentTime : clip.start) - clip.start));
     try {
-      const { keys = [] } = await api("/api/projects/" + pid + "/clips/" + cid + "/track-face", { method: "POST", json: { box: clip.crop.layout.panes[i].src }, signal: ctl.signal });
+      const { keys = [] } = await api("/api/projects/" + pid + "/clips/" + cid + "/track-face", { method: "POST", json: { box: clip.crop.layout.panes[i].src, ref_time: refTime }, signal: ctl.signal });
       if (!ctx.alive) return;
       if (!keys.length) { say(els.msg, false, "Tidak ada wajah di panel " + "ABCD"[i] + "."); return; }
       setLay({ panes: clip.crop.layout.panes.map((p, k) => k === i ? { ...p, track: { keys: keys.slice(0, 600) } } : p) });
-      say(els.msg, true, "Panel " + "ABCD"[i] + " mengikuti wajah (" + Math.min(600, keys.length) + " titik).");
+      say(els.msg, true, "Panel " + "ABCD"[i] + " terkunci mengikuti target (" + Math.min(600, keys.length) + " frame).");
     } catch (error) {
       if (!ctx.alive) return;
       if (error.name === "AbortError") say(els.msg, null, "Pelacakan dibatalkan.");
@@ -6649,7 +6657,9 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       ctx.signal.removeEventListener("abort", stop);
       if (ctx.alive) drawTrackUi();
     }
-  });
+  };
+  ctx.on(els.ltrack, "click", onTrackClick);
+  if (els.ltrackQuick) ctx.on(els.ltrackQuick, "click", onTrackClick);
   const bindPresets = (listEl, saveBtn, endpoint, field, readValue, applyValue) => {
     let items = [];
     const draw = () => {

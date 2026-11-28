@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark">
 <title>Cliepp</title>
 <link rel="icon" href="/static/cliepp.ico">
-<link rel="stylesheet" href="/static/app.css?v=28">
+<link rel="stylesheet" href="/static/app.css?v=30">
 </head>
 <body>
 <!-- Icons: Bootstrap Icons (MIT), https://icons.getbootstrap.com/ - only the ones used, vendored for offline use. -->
@@ -491,7 +491,13 @@
         <div class="tab" role="tabpanel" id="tp-layout" aria-labelledby="tb-layout" data-panel="layout" hidden>
           <h3>Tata letak siap pakai</h3><p class="hint">Pilih susunan gambar untuk klip ini. Semua layout bisa langsung diedit di pratinjau Edit.</p>
           <div class="layout-tiles" data-el="layoutTemplates"></div>
-          <label class="check"><input type="checkbox" data-el="detectFaces"> Deteksi wajah</label>
+          <label class="check"><input type="checkbox" data-el="detectFaces"> Deteksi &amp; lacak wajah otomatis</label>
+          <p class="hint">Mengunci wajah tiap panel dan mengikutinya frame demi frame.</p>
+          <div class="field" data-el="ltrackQuickWrap" hidden>
+            <span class="label">Pelacakan wajah per panel</span>
+            <div class="ltrack" data-el="ltrackQuick"></div>
+            <span class="hint">Arahkan kotak panel ke wajah target pada frame saat ini, lalu klik Kunci &amp; lacak.</span>
+          </div>
           <button class="btn small" type="button" data-el="layoutCustomize">Atur detail panel &amp; gerakan</button>
           <p class="hint" data-el="captionAnchor"></p><p class="msg" data-el="layoutmsg" aria-live="polite"></p>
         </div>
@@ -575,7 +581,7 @@
             <div class="bar" data-el="lpaneActs"><button class="btn small" type="button" data-el="laddpane">+ Tambah panel</button><button class="btn small" type="button" data-el="lpanedown" title="Pindah panel aktif ke belakang panel lain">Ke belakang</button><button class="btn small" type="button" data-el="lpaneup" title="Pindah panel aktif ke depan panel lain">Ke depan</button></div>
             <div class="field"><span class="label">Pelacakan wajah</span>
               <div class="ltrack" data-el="ltrack"></div>
-              <span class="hint">Lacak wajah dalam area sumber tiap panel sepanjang klip.</span>
+              <span class="hint">Kunci wajah/karakter pada kotak sumber di frame saat ini agar panel terus mengikuti target tanpa berpindah.</span>
             </div>
             <div class="kvs">
               <div class="kv"><span id="l-bg">Latar</span>
@@ -903,6 +909,8 @@
     <div class="settings-body">
     <nav class="settings-nav" aria-label="Kategori pengaturan" data-el="settingsNav">
       <button type="button" aria-current="page" data-settings="ai">AI / API Key</button>
+      <button type="button" data-settings="ai_usage">Penggunaan AI</button>
+      <button type="button" data-settings="ai_skills">Skill AI</button>
       <button type="button" data-settings="transcript">Transkrip</button>
       <button type="button" data-settings="caption">Klip & Caption</button>
       <button type="button" data-settings="render">Render</button>
@@ -966,6 +974,140 @@
           </div>
         </div></details>
       </form>
+      <section class="stack models" data-settings-panel="ai_usage" hidden>
+        <div class="stack models st-block">
+          <div class="gpu-row wh-head">
+            <div class="gpu-txt">
+              <h2 class="panel-t">Pemakaian Token AI</h2>
+              <span class="hint">Pantau total token input, cache, output, dan estimasi biaya dari setiap panggilan LLM.</span>
+            </div>
+            <div class="st-head-actions">
+              <div class="seg" data-el="aiPeriod" role="group" aria-label="Rentang waktu pemakaian AI">
+                <button type="button" data-period="today" aria-pressed="false">Hari ini</button>
+                <button type="button" data-period="7d" aria-pressed="false">7 hari</button>
+                <button type="button" data-period="30d" aria-pressed="false">30 hari</button>
+                <button type="button" data-period="all" aria-pressed="true">Semua</button>
+              </div>
+              <button class="btn small" type="button" data-el="aiRefresh"><svg class="bi" aria-hidden="true"><use href="#bi-arrow-clockwise"/></svg>Muat ulang</button>
+              <button class="btn ghost small danger" type="button" data-el="aiReset">Reset</button>
+            </div>
+          </div>
+          <div class="ai-kpis">
+            <div class="ai-kpi"><span class="ai-kpi-l">TOTAL REQUESTS</span><b class="ai-kpi-v" data-el="aiTotReq">0</b></div>
+            <div class="ai-kpi"><span class="ai-kpi-l">TOTAL INPUT TOKENS</span><b class="ai-kpi-v in" data-el="aiTotIn">0</b></div>
+            <div class="ai-kpi"><span class="ai-kpi-l">CACHED TOKENS</span><b class="ai-kpi-v ca" data-el="aiTotCa">0</b></div>
+            <div class="ai-kpi"><span class="ai-kpi-l">OUTPUT TOKENS</span><b class="ai-kpi-v out" data-el="aiTotOut">0</b></div>
+            <div class="ai-kpi"><span class="ai-kpi-l">EST. COST</span><b class="ai-kpi-v cost" data-el="aiTotIdr">Rp0</b><span class="ai-kpi-sub" data-el="aiTotUsd">≈ 0.00 USD</span></div>
+          </div>
+          <div class="stack" style="gap:8px">
+            <div class="gpu-row"><h3 class="panel-t" style="font-size:14px">Usage by model</h3><span class="hint" data-el="aiEstNote"></span></div>
+            <div class="ai-table-wrap">
+              <table class="ai-table">
+                <thead><tr><th>Model</th><th>Requests</th><th>Input</th><th>Cached</th><th>Output</th><th>Total</th><th>Est. Cost</th></tr></thead>
+                <tbody data-el="aiModelBody"></tbody>
+              </table>
+            </div>
+            <div class="ai-feats" data-el="aiFeatStrip"></div>
+          </div>
+        </div>
+        <hr class="st-divider">
+        <div class="stack models st-block">
+          <div>
+            <h2 class="panel-t">Kontrol Hemat Token AI</h2>
+            <span class="hint">Atur batas konteks transkrip dan putaran optimasi AI saat menganalisis video.</span>
+          </div>
+          <label class="gpu-row" for="ai-opt-polish">
+            <span class="gpu-txt"><span class="gpu-val">Auto-polish hook saat Analyze</span><span class="hint">Tulis ulang hook yang dinilai lemah secara otomatis setelah analisis klip selesai.</span></span>
+            <input class="sw" type="checkbox" id="ai-opt-polish" data-el="aiOptPolish">
+          </label>
+          <label class="gpu-row" for="ai-opt-slice">
+            <span class="gpu-txt"><span class="gpu-val">Potong transkrip sesuai rentang prompt</span><span class="hint">Jika prompt menyebut rentang waktu, hanya kirim segmen terkait ke AI agar hemat token input.</span></span>
+            <input class="sw" type="checkbox" id="ai-opt-slice" data-el="aiOptSlice">
+          </label>
+          <div class="row">
+            <div class="field">
+              <span class="label" id="ai-rounds-l">Putaran optimasi hook</span>
+              <div class="seg" data-el="aiHookRounds" role="group" aria-labelledby="ai-rounds-l">
+                <button type="button" data-rounds="1" aria-pressed="false">1 putaran (Hemat)</button>
+                <button type="button" data-rounds="2" aria-pressed="true">2 putaran (Maksimal)</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="ai-max-chars">Batas karakter transkrip</label>
+              <select class="input" id="ai-max-chars" data-el="aiMaxChars">
+                <option value="50000">50.000 karakter (~12k token)</option>
+                <option value="100000">100.000 karakter (~25k token)</option>
+                <option value="200000">200.000 karakter (Default ~50k token)</option>
+                <option value="300000">300.000 karakter (~75k token)</option>
+                <option value="400000">400.000 karakter (~100k token)</option>
+              </select>
+            </div>
+          </div>
+          <div class="bar"><button class="btn primary" type="button" data-el="aiPrefsSave">Simpan Pengaturan Token</button></div>
+          <p class="msg" data-el="aiPrefsMsg" role="status" aria-live="polite"></p>
+        </div>
+        <hr class="st-divider">
+        <details class="advanced">
+          <summary>Tarif Model &amp; Kurs USD ke IDR</summary>
+          <div class="stack" style="margin-top:10px">
+            <div class="row">
+              <div class="field"><label for="ai-rate-idr">Kurs 1 USD (IDR)</label><input class="input mono" id="ai-rate-idr" type="number" min="1" step="50" data-el="aiRateIdr"></div>
+              <div class="field" style="align-self:end"><button class="btn" type="button" data-el="aiRateSave">Simpan Kurs</button></div>
+            </div>
+            <div class="row">
+              <div class="field"><label for="ai-pr-model">ID Model kustom</label><input class="input mono" id="ai-pr-model" data-el="aiPrModel" spellcheck="false" placeholder="Contoh: unl/deepseek-v4.1-flash"></div>
+              <div class="field"><label for="ai-pr-in">Input ($/1M tok)</label><input class="input mono" id="ai-pr-in" type="number" min="0" step="0.001" data-el="aiPrIn" placeholder="0.15"></div>
+            </div>
+            <div class="row">
+              <div class="field"><label for="ai-pr-ca">Cached ($/1M tok)</label><input class="input mono" id="ai-pr-ca" type="number" min="0" step="0.001" data-el="aiPrCa" placeholder="0.04"></div>
+              <div class="field"><label for="ai-pr-out">Output ($/1M tok)</label><input class="input mono" id="ai-pr-out" type="number" min="0" step="0.001" data-el="aiPrOut" placeholder="0.60"></div>
+            </div>
+            <div class="bar"><button class="btn small primary" type="button" data-el="aiPrSave">Simpan Tarif Model</button></div>
+            <p class="msg" data-el="aiRateMsg" role="status" aria-live="polite"></p>
+          </div>
+        </details>
+      </section>
+      <section class="stack models" data-settings-panel="ai_skills" hidden>
+        <div class="stack models st-block">
+          <div class="gpu-row wh-head">
+            <div class="gpu-txt">
+              <h2 class="panel-t">Skill AI (Opsional)</h2>
+              <span class="hint">Tambahkan instruksi gaya editing, aturan hook, atau preferensi bahasa tanpa batas jumlah. Aktif langsung di setiap proses AI terkait.</span>
+            </div>
+            <div class="st-head-actions">
+              <span class="badge wh-now" data-el="skBadge">0 aktif / 0 skill</span>
+              <button class="btn small" type="button" data-el="skImportBtn">Impor .md/.txt</button>
+              <button class="btn small primary" type="button" data-el="skNewBtn">+ Tambah Skill</button>
+              <input type="file" accept=".md,.txt,text/plain,text/markdown" data-el="skFileInput" hidden>
+            </div>
+          </div>
+          <div class="sk-form stack" data-el="skForm" hidden>
+            <div class="row">
+              <div class="field"><label for="sk-name">Nama skill</label><input class="input" id="sk-name" data-el="skName" placeholder="Contoh: Hook Gen-Z Santai"></div>
+              <div class="field">
+                <span class="label">Berlaku di fitur AI</span>
+                <div class="sk-scopes" data-el="skScopes" role="group" aria-label="Cakupan skill AI">
+                  <button type="button" class="chip" data-scope="all" aria-pressed="true">Semua AI</button>
+                  <button type="button" class="chip" data-scope="analyze" aria-pressed="false">Analyze</button>
+                  <button type="button" class="chip" data-scope="hook" aria-pressed="false">Hook</button>
+                  <button type="button" class="chip" data-scope="translate" aria-pressed="false">Terjemahan</button>
+                  <button type="button" class="chip" data-scope="typos" aria-pressed="false">Typo</button>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <label for="sk-content">Instruksi AI</label>
+              <textarea class="input" id="sk-content" rows="5" data-el="skContent" placeholder="Tulis aturan atau persona AI yang ingin diterapkan..."></textarea>
+            </div>
+            <div class="bar">
+              <button class="btn ghost" type="button" data-el="skCancel">Batal</button>
+              <button class="btn primary" type="button" data-el="skSave">Simpan Skill</button>
+            </div>
+          </div>
+          <p class="msg" data-el="skMsg" role="status" aria-live="polite"></p>
+          <div class="sk-list" data-el="skList"></div>
+        </div>
+      </section>
       <div class="stack models" data-settings-panel="render" hidden>
       <section class="panel pad stack models" aria-labelledby="out-t">
         <div><h2 class="panel-t" id="out-t">Folder hasil</h2><span class="hint">Lokasi salinan hasil Export. Logo dan penutup diatur lewat Brand Kit.</span></div>
@@ -1302,13 +1444,13 @@
   <div class="view"><header class="head"><h1>Brand Kit</h1><span class="sub">Logo, pembuka, dan penutup untuk semua klip. Project bisa memakai pengaturan sendiri.</span></header><div class="scroll"><div class="brand-kit" data-el="branding"></div><p class="msg" data-el="msg" aria-live="polite"></p></div></div>
 </template>
 
-<script src="/static/i18n-en.js?v=28"></script>
-<script src="/static/i18n.js?v=28"></script>
-<script src="/static/smooth-scroll.js?v=28"></script>
-<script src="/static/core.js?v=28"></script>
-<script src="/static/views.js?v=28"></script>
-<script src="/static/timeline.js?v=28"></script>
-<script src="/static/editor.js?v=28"></script>
-<script src="/static/app.js?v=28"></script>
+<script src="/static/i18n-en.js?v=30"></script>
+<script src="/static/i18n.js?v=30"></script>
+<script src="/static/smooth-scroll.js?v=30"></script>
+<script src="/static/core.js?v=30"></script>
+<script src="/static/views.js?v=30"></script>
+<script src="/static/timeline.js?v=30"></script>
+<script src="/static/editor.js?v=30"></script>
+<script src="/static/app.js?v=30"></script>
 </body>
 </html>
