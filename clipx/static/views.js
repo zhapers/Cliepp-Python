@@ -400,7 +400,7 @@ function brandingEditor(box, ctx, opts) {
       const row = nodes[key];
       const section = data[key] || {};
       row.on.checked = Boolean(section.enabled);
-      row.body.hidden = !section.enabled;
+      row.fields.hidden = !section.enabled;
       row.on.disabled = off;
       if (key === "hook") continue;
       if (document.activeElement !== row.path) row.path.value = section.path || "";
@@ -466,11 +466,12 @@ function brandingEditor(box, ctx, opts) {
 
   for (const [key, title, hint, kind, placeholder] of SECTIONS) {
     const on = el("input", { type: "checkbox", class: "sw", "aria-label": "Gunakan " + title.toLowerCase() });
-    const head = el("label", { class: "brand-head" }, on, el("span", {}, el("b", { text: title }), el("span", { class: "hint", text: hint })));
+    const sumHead = el("span", {}, el("b", { text: title }), ...(!compact && hint ? [el("span", { class: "hint", text: hint })] : []));
+    const toggle = el("label", { class: "brand-head brand-toggle" }, on, el("span", {}, el("b", { text: "Aktifkan " + title }), ...(compact && hint ? [el("span", { class: "hint", text: hint })] : [])));
     ctx.on(on, "change", () => commit(key, { enabled: on.checked }));
     if (key === "hook") {
-      const body = el("div", { class: "stack brand-body", hidden: true });
-      nodes.hook = { on, body };
+      const fields = el("div", { class: "stack brand-fields", hidden: true });
+      nodes.hook = { on, fields };
       nodes.hk = {};
       const presets = presetPicker("hook", (patch) => { commit("hook", patch); fill(); }, ctx);
       nodes.hk.presets = presets;
@@ -512,7 +513,7 @@ function brandingEditor(box, ctx, opts) {
         });
         grid.append(el("div", { class: "field" }, el("label", {}, label, " ", out), input));
       }
-      body.append(
+      fields.append(
         presets.root,
         el("label", { class: "field" }, "Animasi", animation),
         el("label", { class: "check" }, micro, " Zoom kecil saat Hentak"),
@@ -526,16 +527,15 @@ function brandingEditor(box, ctx, opts) {
         grid,
         ...(showStage ? [el("div", { class: "wm-stage" }, hookFrame)] : []),
         el("span", { class: "hint", text: "Kalimat pembuka tiap klip bisa diubah di editor atau kartu klip." }));
-      sectionRow(key, head, body);
+      sectionRow(key, sumHead, el("div", { class: "stack brand-body" }, toggle, fields));
       continue;
     }
     const path = el("input", { class: "input mono", spellcheck: false, placeholder, "aria-label": title + " file path" });
     const name = el("span", { class: "hint brand-file" });
     const browse = el("button", { class: "btn", type: "button", text: "Pilih file" });
-    const fields = el("div", { class: compact ? "stack brand-fields" : "stack brand-body", hidden: true }, el("div", { class: "url-row" }, path, browse), name);
-    const toggle = compact ? el("label", { class: "brand-head brand-toggle" }, on, el("span", {}, el("b", { text: "Aktifkan " + title }), el("span", { class: "hint", text: hint }))) : null;
+    const fields = el("div", { class: "stack brand-fields", hidden: true }, el("div", { class: "url-row" }, path, browse), name);
     const body = fields;
-    nodes[key] = { on, path, name, body, browse };
+    nodes[key] = { on, path, name, fields, browse };
     ctx.on(path, "change", () => commit(key, { path: path.value.trim() }));
     ctx.on(browse, "click", async () => {
       try {
@@ -545,7 +545,7 @@ function brandingEditor(box, ctx, opts) {
         if (ctx.alive) say(msg, false, error.status === 404 ? "No file dialog here. Type the full file path." : error.message);
       }
     });
-    sectionRow(key, compact ? el("b", { text: title }) : head, compact ? el("div", { class: "stack brand-body" }, toggle, fields) : fields);
+    sectionRow(key, sumHead, el("div", { class: "stack brand-body" }, toggle, fields));
     if (key === "outro") {
       nodes.extra = nodes.extra || [];
       const generated = el("input", { type: "checkbox" });
@@ -645,14 +645,15 @@ function brandingEditor(box, ctx, opts) {
   for (const key of ["seam_handle", "bottom_banner"].filter((k) => keys.includes(k))) {
     nodes.extra ||= [];
     const on = el("input", { type: "checkbox", class: "sw" });
-    const body = el("div", { class: compact ? "stack brand-fields" : "stack brand-body" });
+    const fields = el("div", { class: "stack brand-fields" });
     const title = key === "seam_handle" ? (compact ? "Nama akun" : "Nama akun di batas gambar") : "Banner bawah";
-    const toggle = compact ? el("label", { class: "brand-head brand-toggle" }, on, el("b", { text: "Aktifkan " + title })) : null;
-    sectionRow(key, compact ? el("b", { text: title }) : el("label", { class: "brand-head" }, on, el("b", { text: title })), compact ? el("div", { class: "stack brand-body" }, toggle, body) : body);
+    const toggle = el("label", { class: "brand-head brand-toggle" }, on, el("b", { text: "Aktifkan " + title }));
+    sectionRow(key, el("b", { text: title }), el("div", { class: "stack brand-body" }, toggle, fields));
     ctx.on(on, "change", () => commit(key, { enabled: on.checked }));
-    nodes.extra.push({ fill(off) { on.checked = !!data[key]?.enabled; on.disabled = off; body.hidden = !on.checked; } });
-    const fields = key === "seam_handle" ? [["text", "Nama akun", "text"], ["y", "Posisi vertikal (kosong = ikut template)", "number", 0, 1, .005], ["size", "Ukuran teks", "number", 20, 200, 1], ["color", "Warna teks", "color"], ["outline", "Warna garis teks", "color"]] : [["path", "File PNG", "text"], ["y", "Posisi vertikal", "number", 0, 1, .005], ["width", "Lebar (maksimal 75%)", "number", .05, .75, .01]];
-    for (const [field, label, type, min, max, step] of fields) {
+    nodes.extra.push({ fill(off) { on.checked = !!data[key]?.enabled; on.disabled = off; fields.hidden = !on.checked; } });
+    const body = fields;
+    const specFields = key === "seam_handle" ? [["text", "Nama akun", "text"], ["y", "Posisi vertikal (kosong = ikut template)", "number", 0, 1, .005], ["size", "Ukuran teks", "number", 20, 200, 1], ["color", "Warna teks", "color"], ["outline", "Warna garis teks", "color"]] : [["path", "File PNG", "text"], ["y", "Posisi vertikal", "number", 0, 1, .005], ["width", "Lebar (maksimal 75%)", "number", .05, .75, .01]];
+    for (const [field, label, type, min, max, step] of specFields) {
       const input = el("input", { class: "input", type, "aria-label": label, ...(type === "number" ? { min, max, step, required: !(key === "seam_handle" && field === "y") } : {}), ...(field === "text" ? { maxLength: 120 } : {}) });
       ctx.on(input, "change", () => { if (type === "number" && !input.checkValidity()) { input.reportValidity(); return; } commit(key, { [field]: type === "number" ? (input.value === "" && key === "seam_handle" && field === "y" ? null : Number(input.value)) : input.value.trim() }); });
       body.append(el("label", { class: "field" }, label, input));
@@ -1144,10 +1145,30 @@ VIEWS.project = async (root, ctx, { pid }) => {
   manualTitle.after(manualTitleHint);
   drawTitleIssues(manualTitleHint, manualTitle.value);
   ctx.on(manualTitle, "input", () => drawTitleIssues(manualTitleHint, manualTitle.value));
-  const save = debouncer(400);
-  ctx.defer(() => save.flush());
+  const drawAutosaveHint = (state) => {
+    if (!els.autosaveHint) return;
+    const h = formatAutosaveHint(state);
+    els.autosaveHint.textContent = h.text;
+    els.autosaveHint.className = h.cls;
+    els.autosaveHint.title = h.title;
+  };
+  const save = autoSaver(drawAutosaveHint);
+  configReady.then(() => { if (ctx.alive) save.syncSchedule(); });
+  ctx.defer(() => save.teardown());
   root.flush = async () => { await save.flush(); if (failedSaves.size) throw new Error("Edit project belum tersimpan. Coba simpan ulang."); };
   let project = null;
+  if (els.autosaveHint) {
+    ctx.on(els.autosaveHint, "click", async () => {
+      if (save.pendingCount() > 0) {
+        say(els.msg, null, "Saving...");
+        await save.flush();
+        if (ctx.alive && els.msg.className === "msg") say(els.msg, true, "Saved.");
+      } else {
+        sessionStorage.setItem("clipx.settingsTab", "display");
+        location.hash = "#/models";
+      }
+    });
+  }
   Header.use(ctx, { cmds: { save: async () => {
     say(els.msg, null, "Saving...");
     await save.flush();
@@ -1872,6 +1893,62 @@ VIEWS.models = async (root, ctx) => {
   if (!ctx.alive) return;
   els.uilang.value = window.UI_LANG || "en";
   ctx.on(els.uilang, "change", () => window.setUiLang(els.uilang.value));
+  const fillEditorPrefs = () => {
+    const p = editorPrefs();
+    els.asEnabled.checked = p.enabled;
+    els.asMode.value = p.mode;
+    els.asChanges.value = String(p.changes);
+    els.asMinutes.value = String(p.minutes);
+    els.undoLimit.value = String(p.undoLimit);
+    els.asChangesWrap.hidden = p.mode !== "changes";
+    els.asMinutesWrap.hidden = p.mode !== "interval";
+    els.asMode.disabled = els.asChanges.disabled = els.asMinutes.disabled = !p.enabled;
+  };
+  fillEditorPrefs();
+  const syncEditorVisibility = () => {
+    els.asChangesWrap.hidden = els.asMode.value !== "changes";
+    els.asMinutesWrap.hidden = els.asMode.value !== "interval";
+    els.asMode.disabled = els.asChanges.disabled = els.asMinutes.disabled = !els.asEnabled.checked;
+  };
+  ctx.on(els.asEnabled, "change", syncEditorVisibility);
+  ctx.on(els.asMode, "change", syncEditorVisibility);
+  const putEditorPrefs = async (payload, okMsg) => {
+    els.edSave.disabled = els.edReset.disabled = true;
+    say(els.edMsg, null, "Saving...");
+    try {
+      const res = await ctx.api("/api/settings/editor", { method: "PUT", json: payload });
+      if (!ctx.alive) return;
+      CONFIG.editor = res.editor;
+      fillEditorPrefs();
+      say(els.edMsg, true, okMsg);
+    } catch (error) {
+      if (ctx.alive) say(els.edMsg, false, error.message);
+    } finally {
+      if (ctx.alive) els.edSave.disabled = els.edReset.disabled = false;
+    }
+  };
+  ctx.on(els.edSave, "click", () => {
+    const changes = Math.round(Number(els.asChanges.value));
+    const minutes = Math.round(Number(els.asMinutes.value));
+    const undo = Math.round(Number(els.undoLimit.value));
+    if (!Number.isFinite(changes) || changes < 1 || changes > 100) { say(els.edMsg, false, "Perubahan auto-save harus 1 sampai 100."); return; }
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > 60) { say(els.edMsg, false, "Interval menit auto-save harus 1 sampai 60."); return; }
+    if (!Number.isFinite(undo) || undo < 10 || undo > 2000) { say(els.edMsg, false, "Batas langkah Undo / Redo harus 10 sampai 2000."); return; }
+    putEditorPrefs({
+      autosave_enabled: els.asEnabled.checked,
+      autosave_mode: els.asMode.value === "interval" ? "interval" : "changes",
+      autosave_changes: changes,
+      autosave_minutes: minutes,
+      undo_limit: undo,
+    }, "Pengaturan Auto-save & Undo tersimpan.");
+  });
+  ctx.on(els.edReset, "click", () => putEditorPrefs({
+    autosave_enabled: true,
+    autosave_mode: "changes",
+    autosave_changes: 1,
+    autosave_minutes: 2,
+    undo_limit: 100,
+  }, "Pengaturan Auto-save & Undo dikembalikan ke bawaan."));
   ctx.on(els.settingsNav, "click", (event) => {
     const button = event.target.closest("[data-settings]"); if (!button) return;
     els.settingsNav.querySelectorAll("button").forEach((node) => { if (node === button) node.setAttribute("aria-current", "page"); else node.removeAttribute("aria-current"); });
