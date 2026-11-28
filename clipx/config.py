@@ -250,7 +250,7 @@ def _branding_field(field: str, value, default) -> bool:
     if field == "y" and default is None and value is None:
         return True
     if field == "animation":
-        return value in ("none", "slam", "bounce")
+        return value in ("none", "slam", "bounce", "pop", "slide_up", "slide_down", "blur_in", "shake")
     if field == "transition":
         return value in ("cut", "dissolve")
     if field == "click_at":
