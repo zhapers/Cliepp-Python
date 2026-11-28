@@ -35,8 +35,8 @@ from pydantic import BaseModel, Field, field_validator
 from . import __version__, background, captions, face, fetch, gpu, pipeline, project, reframe, updater
 from . import export as export_settings
 from . import transcribe as transcribe_mod
-from .config import (APP_DIR, PROVIDERS, SHORTCUTS, Settings, default_clip_crop, effective_branding, ffmpeg, load_branding,
-                     load_keybindings, load_settings, save_env, validate_branding, validate_keybindings, merge_branding)
+from .config import (APP_DIR, EDITOR_DEFAULTS, PROVIDERS, SHORTCUTS, Settings, default_clip_crop, effective_branding, ffmpeg, load_branding,
+                     load_editor_prefs, load_keybindings, load_settings, save_env, validate_branding, validate_editor_prefs, validate_keybindings, merge_branding)
 from .llm import chat, on_model, typo_corrections, write_hook
 from .media import CREATE_NO_WINDOW, Cancelled, VideoInfo, has_audio
 from .posts import compose_description, parse_sources, parse_tags, strip_footer
@@ -310,6 +310,7 @@ def config():
             "fallback_models": s.fallback_models, "fallback_mode": s.fallback_mode,
             "output_dir": s.output_dir,
             "shortcuts": SHORTCUTS, "keybindings": load_keybindings(),
+            "editor": load_editor_prefs(),
             "has_key": bool(s.api_key), "key_hint": s.api_key[-4:] if len(s.api_key) >= 12 else "",
             "providers": {name: {"base_url": p["base_url"], "model": p["model"]} for name, p in PROVIDERS.items()},
             "reframe": s.reframe, "min_seconds": s.min_seconds, "max_seconds": s.max_seconds,
@@ -344,6 +345,18 @@ def save_keyboard(body: dict):
         raise HTTPException(400, str(error)) from error
     project._write_json(APP_DIR / "keyboard.json", body)
     return {"keybindings": body}
+
+
+@app.put("/api/settings/editor")
+def save_editor_settings(body: dict):
+    if not isinstance(body, dict) or set(body) - EDITOR_DEFAULTS.keys():
+        raise HTTPException(400, "unknown editor preference")
+    try:
+        merged = validate_editor_prefs({**load_editor_prefs(), **body})
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    project._write_json(APP_DIR / "editor.json", merged)
+    return {"editor": merged}
 
 
 def _output_dir(value: str) -> str:
