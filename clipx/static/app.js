@@ -252,8 +252,9 @@ function openUpdateDialog() {
     els.verLine.textContent = targetVer && (staged || info.available)
       ? "v" + cur + " → v" + targetVer + (info.portable ? " · Mode Portable" : "")
       : tr("Aplikasi sudah menggunakan versi terbaru.") + " (v" + cur + ")";
-    const mb = info.asset_size ? Math.round(info.asset_size / 1048576) : 0;
-    els.sizeBadge.textContent = mb ? mb + " MB" : "";
+    const mb = info.asset_size ? Math.max(1, Math.round(info.asset_size / 1048576)) : 0;
+    const kindTag = info.update_kind === "patch" ? " \u00b7 Patch" : "";
+    els.sizeBadge.textContent = mb ? mb + " MB" + kindTag : "";
     els.sizeBadge.hidden = !mb || staged;
 
     const noteRaw = [info.release_name && info.release_notes && !info.release_notes.includes(info.release_name) ? "## " + info.release_name : "", info.release_notes || ""].filter(Boolean).join("\n\n");
@@ -354,7 +355,10 @@ Jobs.on((job) => {
   if (job.kind === "update" && job.status === "done") {
     api("/api/updater").then((info) => {
       window.syncUpdateBadge(info);
-      if (info.staged && !updateDlg) toast("Pembaruan v" + info.staged_version + " siap! Klik Update di kanan atas untuk restart & pasang.");
+      if (info.staged && !updateDlg) {
+        toast("Pembaruan v" + info.staged_version + " siap! Klik Restart Aplikasi untuk memasang & memuat ulang versi terbaru.", true);
+        if (info.prefs?.auto_update && !settings) openUpdateDialog();
+      }
     }).catch(() => {});
   }
 });
