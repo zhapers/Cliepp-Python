@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import __version__
+from . import __version__, storage
 from .config import PROVIDERS, ffmpeg, ffprobe, find_ffmpeg, load_settings
 from .llm import parse_time
 from .media import CREATE_NO_WINDOW
@@ -158,6 +158,11 @@ def command_doctor(args: argparse.Namespace) -> int:
     print(f"         {settings.base_url}")
     print(f"clips    {settings.min_seconds:.0f}-{settings.max_seconds:.0f}s, "
           f"{settings.clip_count} by default")
+    s_info = storage.summary()
+    print(f"storage  mode={s_info['mode']} | config={s_info['config_dir']}")
+    print(f"         data={s_info['data_dir']}")
+    print(f"         projects={s_info['projects_dir']} | exports={s_info['exports_dir'] or '(per-project/prompt)'}")
+    print(f"         models={s_info['models_dir']} | cache={s_info['cache_dir']} | temp={s_info['temp_dir']}")
     return 1 if problems else 0
 
 

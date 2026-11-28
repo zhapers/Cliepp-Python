@@ -32,7 +32,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import __version__, background, captions, face, fetch, gpu, pipeline, project, reframe, updater
+from . import __version__, background, captions, face, fetch, gpu, pipeline, project, reframe, storage, updater
 from . import export as export_settings
 from . import transcribe as transcribe_mod
 from .config import (APP_DIR, EDITOR_DEFAULTS, PROVIDERS, SHORTCUTS, Settings, default_clip_crop, effective_branding, ffmpeg, load_branding,
@@ -156,6 +156,15 @@ def start_jobs():
             return
         project.sweep()
         shutil.rmtree(APP_DIR / "imports", ignore_errors=True)
+        temp_root = storage.temp_dir()
+        for temp_name in ("imports", "asr", "media"):
+            sub = temp_root / temp_name
+            if sub.is_dir():
+                for child in list(sub.iterdir()):
+                    if child.is_dir():
+                        storage._remove_dir_counted(child)
+                    else:
+                        storage._unlink_counted(child)
         for p in project.list_all():
             if p["status"] in {"analyzing", "rendering"}:
                 project.update(p["id"], lambda current: current.update(status="error", error="Interrupted"))
@@ -316,6 +325,7 @@ def config():
             "reframe": s.reframe, "min_seconds": s.min_seconds, "max_seconds": s.max_seconds,
             "clip_count": s.clip_count, "whisper_model": s.whisper_model, "whisper_dir": s.whisper_dir,
             "llm_ready": s.has_llm,
+            "storage": storage.summary(),
             "fonts": captions.available_fonts(), "formats": list(reframe.FORMATS), "desktop": open_dialog is not None}
 
 
@@ -369,7 +379,77 @@ def _output_dir(value: str) -> str:
 def save_output(body: OutputSettings):
     value = _output_dir(body.output_dir)
     save_env({"CLIPX_OUTPUT_DIR": value})
+    if storage.load_storage_config().get("exports_dir"):
+        storage.save_storage_config({"exports_dir": value})
     return {"output_dir": value}
+
+
+class StorageConfigInput(BaseModel):
+    data_dir: str | None = Field(None, max_length=400)
+    projects_dir: str | None = Field(None, max_length=400)
+    exports_dir: str | None = Field(None, max_length=400)
+    models_dir: str | None = Field(None, max_length=400)
+    cache_dir: str | None = Field(None, max_length=400)
+    temp_dir: str | None = Field(None, max_length=400)
+
+
+class StorageCleanupInput(BaseModel):
+    targets: list[Literal["temp", "cache", "orphan_cutouts", "orphan_renders", "updates", "legacy_cache"]] | None = None
+
+
+class StorageMigrateInput(BaseModel):
+    include_projects: bool = True
+    include_models: bool = True
+    cleanup_legacy_cache: bool = True
+
+
+@app.get("/api/storage")
+def storage_status():
+    return storage.storage_status()
+
+
+@app.put("/api/storage")
+def update_storage_config(body: StorageConfigInput):
+    patch = {k: v for k, v in body.model_dump().items() if v is not None}
+    with _lock:
+        if patch and any(k != "exports_dir" for k in patch):
+            if any(job.status in {"queued", "running"} for job in JOBS.values()):
+                raise HTTPException(409, "Cannot change storage folders while jobs are running")
+    try:
+        storage.save_storage_config(patch)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    project.clear_listing_cache()
+    return storage.storage_status()
+
+
+@app.post("/api/storage/cleanup")
+def cleanup_storage(body: StorageCleanupInput | None = None):
+    with _lock:
+        active_pids = {job.project_id for job in JOBS.values() if job.project_id and job.status in {"queued", "running"}}
+        active_job_ids = {job.id for job in JOBS.values() if job.status in {"queued", "running"}}
+    try:
+        res = storage.cleanup(body.targets if body else None, active_pids=active_pids, active_job_ids=active_job_ids)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    return {**res, "storage": storage.storage_status()}
+
+
+@app.post("/api/storage/migrate")
+def migrate_storage(body: StorageMigrateInput | None = None):
+    opts = body or StorageMigrateInput()
+    with _lock:
+        if any(job.status in {"queued", "running"} for job in JOBS.values()):
+            raise HTTPException(409, "Cannot migrate storage while jobs are running")
+    try:
+        res = storage.migrate_legacy(
+            include_projects=opts.include_projects,
+            include_models=opts.include_models,
+            cleanup_legacy_cache=opts.cleanup_legacy_cache,
+        )
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    return {**res, "storage": storage.storage_status()}
 
 
 class UpdaterSettingsInput(BaseModel):
@@ -550,7 +630,7 @@ def import_file(body: FileInput):
 
 @app.post("/api/projects/upload")
 def upload(video: UploadFile = File(...)):
-    directory = APP_DIR / "imports" / uuid.uuid4().hex
+    directory = storage.temp_subdir("imports") / uuid.uuid4().hex
     directory.mkdir(parents=True)
     suffix = Path(video.filename or "source.mp4").suffix
     suffix = suffix if re.fullmatch(r"\.[a-zA-Z0-9]{1,10}", suffix) else ".mp4"
@@ -591,7 +671,7 @@ def _import_url(body):
             return {"project_id": data["id"]}
 
     def work(job):
-        directory = APP_DIR / "imports" / job.id
+        directory = storage.temp_subdir("imports") / job.id
         try:
             path = fetch.download(body.url, directory, cookies=body.cookies, on_event=lambda e: _event(job, e), cancel=job.cancel)
             pipeline._check_cancel(job.cancel)
@@ -1891,7 +1971,7 @@ def _prune_media(path: Path, cid: str):
 def clip_thumbnail(pid: str, cid: str):
     p = _load(pid)
     clip = _find(p["clips"], cid)
-    path = project.project_dir(pid) / "thumbs" / f"{cid}-{round(clip['start'] * 1000)}.jpg"
+    path = project.cache_dir(pid) / "thumbs" / f"{cid}-{round(clip['start'] * 1000)}.jpg"
     with _media_lock(path):
         if not path.is_file():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1910,7 +1990,10 @@ def render_thumbnail(pid: str, rid: str):
         raise HTTPException(404, "render not found")
     stat = source.stat()
     key = hashlib.sha256(f"{source}:{stat.st_mtime_ns}:{stat.st_size}".encode()).hexdigest()[:24]
-    path = _inside(pid, f"thumbs/render-{key}.jpg")
+    cache_root = project.cache_dir(pid).resolve()
+    path = (cache_root / f"thumbs/render-{key}.jpg").resolve()
+    if not path.is_relative_to(cache_root):
+        raise HTTPException(400, "path escapes project cache directory")
     with _media_lock(path):
         if not path.is_file():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1925,7 +2008,7 @@ def clip_strip(pid: str, cid: str, n: int = 12, h: int = 72):
     if not 1 <= n <= 40 or not 16 <= h <= 180:
         raise HTTPException(400, "strip needs n 1..40 and h 16..180")
     p, clip, start, end = _clip_media(pid, cid)
-    path = project.project_dir(pid) / "strips" / f"{cid}-{round(start * 1000)}-{round(end * 1000)}-{n}-{h}.jpg"
+    path = project.cache_dir(pid) / "strips" / f"{cid}-{round(start * 1000)}-{round(end * 1000)}-{n}-{h}.jpg"
     with _media_lock(path):
         if not path.is_file():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1942,9 +2025,9 @@ def clip_wave(pid: str, cid: str, n: int = 600):
     if not 50 <= n <= 2000:
         raise HTTPException(400, "wave n needs 50..2000")
     p, clip, start, end = _clip_media(pid, cid)
-    path = project.project_dir(pid) / "waves" / f"{cid}-{round(start * 1000)}-{round(end * 1000)}-{n}.json"
+    path = project.cache_dir(pid) / "waves" / f"{cid}-{round(start * 1000)}-{round(end * 1000)}-{n}.json"
     lock = _media_lock(path)
-    with tempfile.TemporaryFile() as pcm:
+    with tempfile.TemporaryFile(dir=str(storage.temp_subdir("media"))) as pcm:
         with lock:
             if path.is_file():
                 return json.loads(path.read_text(encoding="utf-8"))
