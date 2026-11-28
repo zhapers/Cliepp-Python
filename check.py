@@ -2070,6 +2070,10 @@ def test_layouts() -> None:
                                            "panes": [pane({"x": .2, "y": .2, "w": .6, "h": .6})]}),
             ("zoom_in", (180, 180), {"motion": "zoom_in"}),
             ("zoom_out", (320, 180), {"motion": "zoom_out"}),
+            ("pan_left", (180, 320), {"motion": "pan_left"}),
+            ("pan_right", (180, 320), {"motion": "pan_right"}),
+            ("pulse", (180, 320), {"motion": "pulse"}),
+            ("blur_dark", (180, 320), {"bg": "blur_dark", "panes": [pane({"x": .1, "y": .2, "w": .8, "h": .6})]}),
         ]
         for name, size, layout in [(name, size, layout) for name, _, layout in cases
                                    for size in ((180, 320), (180, 180), (320, 180))]:
@@ -2082,8 +2086,10 @@ def test_layouts() -> None:
                   abs(output_info.duration - .8) < .15, str(output_info))
             graph = rendered.call_args.args[4]
             check(f"layout {name} one source split", graph.count("split=") == 1)
-            if name in {"stack3", "grid4", "gap", "plain_border", "zoom_in", "zoom_out"}:
+            if name in {"stack3", "grid4", "gap", "plain_border", "zoom_in", "zoom_out", "pan_left", "pan_right", "pulse", "blur_dark"}:
                 check(f"layout {name} skips masks", "alphamerge" not in graph and "movie=" not in graph)
+            if name == "blur_dark":
+                check("layout blur_dark darkens blurred backdrop", "eq=brightness=" in graph)
             if name in {"gap", "grid4", "card", "plain_border"}:
                 check(f"layout {name} solid colour source", "[bg]scale" not in graph and "color=c=" in graph)
             if name == "plain_border":
@@ -2098,7 +2104,7 @@ def test_layouts() -> None:
                 if name == "card":
                     check("layout rounded card border visible", min(frame[size[1] // 2, int(size[0] * .2 / 2) * 2 - 2]) > 200
                           and max(frame[1, 1]) < 20)
-                if name.startswith("zoom_"):
+                if name.startswith("zoom_") or name.startswith("pan_") or name == "pulse":
                     first = frame.copy()
                     while True:
                         ok, next_frame = capture.read()
@@ -3409,7 +3415,8 @@ def test_milestone_two() -> None:
             clips = [client.post(f"/api/projects/{pid}/clips", json={"start": 0, "end": 1, "title": str(i)}).json() for i in range(3)]
             ids = [c["id"] for c in clips]
             client.patch(f"/api/projects/{pid}/clips/{ids[1]}", json={"selected": False})
-            check("template list exposes thumbnail geometry", len(client.get("/api/layout-templates").json()["templates"]) == 6 and all(t["preview"]["zones"] for t in client.get("/api/layout-templates").json()["templates"]))
+            tpls = client.get("/api/layout-templates").json()["templates"]
+            check("template list exposes thumbnail geometry", len(tpls) == len(config.LAYOUT_TEMPLATES) >= 19 and all(t["preview"]["zones"] and t.get("category") for t in tpls))
             check("unknown template HTTP400", client.post(f"/api/projects/{pid}/clips/{ids[0]}/template", json={"id": "missing"}).status_code == 400)
             result = client.post(f"/api/projects/{pid}/clips/{ids[0]}/template", json={"id": "streamer_stack"})
             check("single template persisted and anchor exposed", result.status_code == 200 and result.json()["clip"]["crop"]["template"] == project.load(pid)["clips"][0]["crop"]["template"] == "streamer_stack" and result.json()["caption_anchor"]["derived"])
