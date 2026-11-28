@@ -775,6 +775,135 @@ function debouncer(ms = 400) {
   };
 }
 
+function editorPrefs() {
+  const e = CONFIG.editor || {};
+  return {
+    enabled: e.autosave_enabled !== false,
+    mode: e.autosave_mode === "interval" ? "interval" : "changes",
+    changes: Math.max(1, Math.min(100, Number(e.autosave_changes) || 1)),
+    minutes: Math.max(1, Math.min(60, Number(e.autosave_minutes) || 2)),
+    undoLimit: Math.max(10, Math.min(2000, Number(e.undo_limit) || 100)),
+  };
+}
+
+// Configurable auto-save queue shared by Project and Studio views.
+function autoSaver(onState = () => {}) {
+  const pending = new Map();
+  const active = new Set();
+  let debounceTimer = 0, intervalTimer = 0, changeCount = 0, lastSavedAt = 0;
+  const emit = () => {
+    const p = editorPrefs();
+    onState({
+      enabled: p.enabled, mode: p.mode, changes: p.changes, minutes: p.minutes,
+      pendingCount: pending.size, changeCount, saving: active.size > 0, lastSavedAt,
+    });
+  };
+  const clearDebounce = () => { if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = 0; } };
+  const clearIntervalTimer = () => { if (intervalTimer) { clearInterval(intervalTimer); intervalTimer = 0; } };
+  const runKey = (key) => {
+    const fn = pending.get(key);
+    if (!fn) return undefined;
+    pending.delete(key);
+    const task = Promise.resolve(fn()).then(
+      (res) => { lastSavedAt = Date.now(); return res; },
+      (err) => { throw err; },
+    );
+    active.add(task);
+    emit();
+    task.finally(() => { active.delete(task); emit(); });
+    return task;
+  };
+  const flush = () => {
+    clearDebounce();
+    changeCount = 0;
+    const keys = [...pending.keys()];
+    if (!keys.length && !active.size) { emit(); return Promise.resolve([]); }
+    return Promise.all([...active, ...keys.map(runKey)]);
+  };
+  const syncSchedule = () => {
+    clearIntervalTimer();
+    const p = editorPrefs();
+    if (p.enabled && p.mode === "interval") {
+      intervalTimer = setInterval(() => { if (pending.size) flush(); }, p.minutes * 60000);
+    }
+    emit();
+  };
+  syncSchedule();
+  return {
+    call(key, fn, opts = {}) {
+      pending.set(key, fn);
+      if (opts.count !== false) changeCount += 1;
+      const p = editorPrefs();
+      clearDebounce();
+      if (p.enabled && p.mode === "changes" && changeCount >= p.changes) {
+        debounceTimer = setTimeout(() => { flush(); }, 400);
+      } else if (p.enabled && p.mode === "interval" && !intervalTimer) {
+        syncSchedule();
+      }
+      emit();
+    },
+    flush,
+    syncSchedule,
+    pendingCount: () => pending.size,
+    cancel() {
+      clearDebounce();
+      clearIntervalTimer();
+      pending.clear();
+      changeCount = 0;
+      emit();
+    },
+    teardown() {
+      clearDebounce();
+      clearIntervalTimer();
+      if (editorPrefs().enabled) return flush();
+      pending.clear();
+      changeCount = 0;
+      return Promise.resolve([]);
+    },
+  };
+}
+
+function formatAutosaveHint(s) {
+  const tr = (t) => (typeof window.tr === "function" ? window.tr(t) : t);
+  if (s.saving) return { text: tr("Menyimpan perubahan..."), cls: "autosave-hint saving", title: tr("Sedang menyimpan perubahan ke project") };
+  if (!s.enabled) {
+    if (s.pendingCount > 0) {
+      return {
+        text: tr("Auto-save: Nonaktif") + " · " + s.pendingCount + " " + tr("belum disimpan"),
+        cls: "autosave-hint warn",
+        title: tr("Auto-save dimatikan. Klik untuk menyimpan sekarang (Ctrl+S), atau atur di Settings -> Tampilan & Shortcut."),
+      };
+    }
+    return {
+      text: tr("Auto-save: Nonaktif (manual)"),
+      cls: "autosave-hint off",
+      title: tr("Perubahan hanya disimpan saat menekan Simpan / Ctrl+S atau Ekspor. Klik untuk membuka pengaturan."),
+    };
+  }
+  const modeText = s.mode === "interval"
+    ? tr("Auto-save: tiap ") + s.minutes + " " + tr("menit")
+    : (s.changes === 1 ? tr("Auto-save: Aktif") : tr("Auto-save: tiap ") + s.changes + " " + tr("perubahan"));
+  if (s.pendingCount > 0 && s.mode === "changes" && s.changes > 1) {
+    return {
+      text: modeText + " (" + Math.min(s.changeCount, s.changes) + "/" + s.changes + ")",
+      cls: "autosave-hint pending",
+      title: tr("Akan tersimpan otomatis setelah mencapai batas perubahan. Klik untuk menyimpan sekarang."),
+    };
+  }
+  if (s.pendingCount > 0 && s.mode === "interval") {
+    return {
+      text: modeText + " · " + tr("menunggu"),
+      cls: "autosave-hint pending",
+      title: tr("Menunggu jadwal auto-save berikutnya. Klik untuk menyimpan sekarang."),
+    };
+  }
+  return {
+    text: modeText,
+    cls: "autosave-hint on",
+    title: tr("Auto-save aktif. Klik untuk mengatur jadwal atau mode penyimpanan di Settings."),
+  };
+}
+
 function template(id) {
   const root = document.getElementById(id).content.firstElementChild.cloneNode(true);
   const els = {};
