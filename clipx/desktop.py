@@ -164,10 +164,38 @@ def _chrome(window):
     return win
 
 
+def _show_fatal(title: str, detail: str) -> None:
+    try:
+        from .config import APP_DIR
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        (APP_DIR / "crash.log").write_text(detail, encoding="utf-8")
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            ctypes.WinDLL("user32", use_last_error=True).MessageBoxW(None, detail[:1200], title, 0x00000010)
+        except Exception:
+            pass
+
+
 def main() -> int:
     if not _ensure_webview2():
         return 1
     _contain_children()
+    try:
+        return _run_desktop()
+    except Exception as error:
+        import traceback
+        tb = traceback.format_exc()
+        hint = ""
+        if "0x80131515" in tb or "Python.Runtime" in tb:
+            hint = "\n\nTips: Ekstrak ulang Cliepp-Portable-win64.zip ke folder lokal (mis. D:\\Cliepp-Portable), atau klik kanan file ZIP -> Properties -> centang Unblock sebelum ekstrak."
+        _show_fatal("Cliepp gagal dibuka", f"Terjadi error saat memulai Cliepp:{hint}\n\n{error}\n\nDetail tersimpan di folder data\\crash.log")
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+
+def _run_desktop() -> int:
     os.environ["PYWEBVIEW_GUI"] = "edgechromium"
     import uvicorn
     import webview
