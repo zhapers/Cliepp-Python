@@ -90,6 +90,47 @@ function ask({ title, text = "", input = false, value = "", ok = "OK", danger = 
     if (field) field.select();
   });
 }
+function _inlineReleaseParts(text) {
+  const parts = [];
+  const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let last = 0, match;
+  while ((match = re.exec(text)) !== null) {
+    if (match.index > last) parts.push(text.slice(last, match.index));
+    const tok = match[0];
+    if (tok.startsWith("**")) parts.push(el("strong", { text: tok.slice(2, -2) }));
+    else parts.push(el("code", { text: tok.slice(1, -1) }));
+    last = re.lastIndex;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+function renderUpdateNotes(box, rawText) {
+  const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+  const nodes = [];
+  let list = null;
+  const flushList = () => { if (list) { nodes.push(list); list = null; } };
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed) { flushList(); continue; }
+    const heading = trimmed.match(/^#{1,4}\s+(.+)$/);
+    if (heading) {
+      flushList();
+      nodes.push(el("h4", { class: "upd-h" }, ..._inlineReleaseParts(heading[1])));
+      continue;
+    }
+    const bullet = trimmed.match(/^[-*]\s+(.+)$/);
+    if (bullet) {
+      if (!list) list = el("ul", { class: "upd-list" });
+      const nested = /^\s{2,}[-*]\s+/.test(raw);
+      list.append(el("li", nested ? { class: "sub" } : {}, ..._inlineReleaseParts(bullet[1])));
+      continue;
+    }
+    flushList();
+    nodes.push(el("p", { class: "upd-p" }, ..._inlineReleaseParts(trimmed)));
+  }
+  flushList();
+  box.replaceChildren(...nodes);
+}
 const KIND = { template: "Terapkan template", import: "Ambil video", analyze: "Cari momen", typos: "Perbaiki ejaan", track: "Lacak wajah", cutout: "Hapus latar", "fill-subtitles": "Lengkapi caption", translate: "Terjemahkan", speakers: "Pisah pembicara", render: "Export", model: "Unduh model", update: "Pembaruan aplikasi" };
 const DEFAULT_STYLE = {
   font: "Arial Black", size: 88, color: "#FFFFFF", active_color: "#FFD700", outline_color: "#101418",
