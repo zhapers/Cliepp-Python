@@ -2844,4 +2844,262 @@ VIEWS.models = async (root, ctx) => {
     if (event.target.closest('[data-settings="storage"]')) loadStorage();
   });
   loadStorage();
+
+  // AI Usage & Token Controls + Optional Unlimited AI Skills
+  let aiPeriod = "all";
+  let aiHookRounds = 2;
+  const FEAT_NAME = { analyze: "Analyze", hook: "Hook", translate: "Terjemahan", typos: "Typo", test: "Tes Koneksi", other: "Lainnya" };
+  const fmtInt = (n) => new Intl.NumberFormat("id-ID").format(Math.max(0, Math.round(Number(n) || 0)));
+  const fmtIdr = (n) => "Rp" + new Intl.NumberFormat("id-ID").format(Math.max(0, Math.round(Number(n) || 0)));
+
+  const drawAiUsage = (u) => {
+    if (!u) return;
+    const t = u.totals || {};
+    els.aiTotReq.textContent = fmtInt(t.requests);
+    els.aiTotIn.textContent = fmtInt(t.input_tokens);
+    els.aiTotCa.textContent = fmtInt(t.cached_tokens);
+    els.aiTotOut.textContent = fmtInt(t.output_tokens);
+    els.aiTotIdr.textContent = fmtIdr(t.cost_idr);
+    els.aiTotUsd.textContent = "≈ " + Number(t.cost_usd || 0).toFixed(4) + " USD";
+    els.aiEstNote.textContent = (t.estimated_count || 0) > 0 ? t.estimated_count + " panggilan memakai estimasi karakter" : "";
+    if (document.activeElement !== els.aiRateIdr) els.aiRateIdr.value = u.usd_to_idr || 16300;
+    els.aiPeriod.querySelectorAll("[data-period]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.period === u.period)));
+
+    const rows = u.by_model || [];
+    if (!rows.length) {
+      els.aiModelBody.replaceChildren(el("tr", {}, el("td", { class: "ai-empty", colspan: "7", text: "Belum ada pemakaian AI tercatat pada rentang waktu ini." })));
+    } else {
+      els.aiModelBody.replaceChildren(...rows.map((r) => el("tr", {},
+        el("td", { class: "mono", text: r.model }),
+        el("td", { text: fmtInt(r.requests) }),
+        el("td", { text: fmtInt(r.input) }),
+        el("td", { text: fmtInt(r.cached) }),
+        el("td", { text: fmtInt(r.output) }),
+        el("td", { text: fmtInt(r.total) }),
+        el("td", { text: fmtIdr(r.cost_idr) }))));
+    }
+    const feats = u.by_feature || [];
+    els.aiFeatStrip.replaceChildren(...feats.map((f) => el("span", { class: "ai-feat-pill" },
+      el("b", { text: FEAT_NAME[f.feature] || f.feature }),
+      el("span", { text: fmtInt(f.requests) + "x · " + fmtInt(f.total_tokens) + " tok" }))));
+  };
+
+  const drawAiPrefs = (p) => {
+    if (!p) return;
+    els.aiOptPolish.checked = Boolean(p.auto_polish_hook);
+    els.aiOptSlice.checked = Boolean(p.slice_prompt_ranges);
+    aiHookRounds = Number(p.hook_rounds) === 1 ? 1 : 2;
+    els.aiHookRounds.querySelectorAll("[data-rounds]").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.rounds) === aiHookRounds)));
+    const mc = String(p.max_transcript_chars || 200000);
+    if (![...els.aiMaxChars.options].some((o) => o.value === mc)) els.aiMaxChars.append(el("option", { value: mc, text: fmtInt(mc) + " karakter" }));
+    els.aiMaxChars.value = mc;
+  };
+
+  const loadAiMeta = async () => {
+    try {
+      const [u, p] = await Promise.all([
+        ctx.api("/api/ai/usage?period=" + encodeURIComponent(aiPeriod)),
+        ctx.api("/api/ai/prefs"),
+      ]);
+      if (!ctx.alive) return;
+      drawAiUsage(u);
+      drawAiPrefs(p);
+    } catch {}
+  };
+
+  ctx.on(els.aiPeriod, "click", (event) => {
+    const btn = event.target.closest("[data-period]");
+    if (!btn || btn.dataset.period === aiPeriod) return;
+    aiPeriod = btn.dataset.period;
+    loadAiMeta();
+  });
+  ctx.on(els.aiRefresh, "click", loadAiMeta);
+  ctx.on(els.aiReset, "click", async () => {
+    const ok = await ask({ title: "Reset Catatan Pemakaian AI?", text: "Semua statistik request & token akan dikosongkan. Tarif model & skill AI tetap tersimpan.", ok: "Reset", danger: true });
+    if (!ok || !ctx.alive) return;
+    try {
+      drawAiUsage(await ctx.api("/api/ai/usage/reset", { method: "POST" }));
+      say(els.aiPrefsMsg, true, "Statistik pemakaian AI direset.");
+    } catch (error) {
+      if (ctx.alive) say(els.aiPrefsMsg, false, error.message);
+    }
+  });
+  ctx.on(els.aiHookRounds, "click", (event) => {
+    const btn = event.target.closest("[data-rounds]");
+    if (!btn) return;
+    aiHookRounds = Number(btn.dataset.rounds) === 1 ? 1 : 2;
+    els.aiHookRounds.querySelectorAll("[data-rounds]").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.rounds) === aiHookRounds)));
+  });
+  ctx.on(els.aiPrefsSave, "click", async () => {
+    els.aiPrefsSave.disabled = true;
+    say(els.aiPrefsMsg, null, "Menyimpan pengaturan token...");
+    try {
+      const next = await ctx.api("/api/ai/prefs", {
+        method: "PUT",
+        json: {
+          auto_polish_hook: els.aiOptPolish.checked,
+          slice_prompt_ranges: els.aiOptSlice.checked,
+          hook_rounds: aiHookRounds,
+          max_transcript_chars: Number(els.aiMaxChars.value) || 200000,
+        },
+      });
+      if (!ctx.alive) return;
+      drawAiPrefs(next);
+      say(els.aiPrefsMsg, true, "Pengaturan hemat token tersimpan.");
+    } catch (error) {
+      if (ctx.alive) say(els.aiPrefsMsg, false, error.message);
+    } finally {
+      if (ctx.alive) els.aiPrefsSave.disabled = false;
+    }
+  });
+  ctx.on(els.aiRateSave, "click", async () => {
+    const idr = Number(els.aiRateIdr.value);
+    if (!Number.isFinite(idr) || idr <= 0) { say(els.aiRateMsg, false, "Kurs USD ke IDR harus > 0."); return; }
+    try {
+      drawAiUsage(await ctx.api("/api/ai/pricing", { method: "PUT", json: { usd_to_idr: idr } }));
+      say(els.aiRateMsg, true, "Kurs USD -> IDR tersimpan.");
+    } catch (error) {
+      if (ctx.alive) say(els.aiRateMsg, false, error.message);
+    }
+  });
+  ctx.on(els.aiPrSave, "click", async () => {
+    const name = els.aiPrModel.value.trim();
+    if (!name) { say(els.aiRateMsg, false, "Masukkan ID model untuk disimpan tarifnya."); return; }
+    const pricingPatch = { [name]: { input: Number(els.aiPrIn.value) || 0, cached: Number(els.aiPrCa.value) || 0, output: Number(els.aiPrOut.value) || 0 } };
+    try {
+      const cur = await ctx.api("/api/ai/usage?period=" + encodeURIComponent(aiPeriod));
+      const merged = { ...(cur.custom_pricing || {}), ...pricingPatch };
+      drawAiUsage(await ctx.api("/api/ai/pricing", { method: "PUT", json: { pricing: merged } }));
+      say(els.aiRateMsg, true, "Tarif model " + name + " tersimpan.");
+    } catch (error) {
+      if (ctx.alive) say(els.aiRateMsg, false, error.message);
+    }
+  });
+
+  // Unlimited AI Skills CRUD
+  let skEditId = "";
+  let skScopes = ["all"];
+  const SK_SCOPE_LABEL = { all: "Semua AI", analyze: "Analyze", hook: "Hook", translate: "Terjemahan", typos: "Typo" };
+
+  const syncScopeButtons = () => {
+    els.skScopes.querySelectorAll("[data-scope]").forEach((b) => {
+      b.setAttribute("aria-pressed", String(skScopes.includes(b.dataset.scope)));
+    });
+  };
+  const openSkillForm = (item = null) => {
+    skEditId = item ? item.id : "";
+    els.skName.value = item ? item.name : "";
+    els.skContent.value = item ? item.content : "";
+    skScopes = item && Array.isArray(item.scope) && item.scope.length ? [...item.scope] : ["all"];
+    syncScopeButtons();
+    els.skForm.hidden = false;
+    els.skName.focus();
+  };
+  const drawSkills = (items) => {
+    const list = Array.isArray(items) ? items : [];
+    const activeCount = list.filter((s) => s.enabled).length;
+    els.skBadge.textContent = activeCount + " aktif / " + list.length + " skill";
+    if (!list.length) {
+      els.skList.replaceChildren(el("div", { class: "sk-empty", text: "Belum ada Skill AI opsional. Tambahkan instruksi gaya hook, tone bahasa, atau aturan kurasi klip tanpa batas jumlah." }));
+      return;
+    }
+    els.skList.replaceChildren(...list.map((s) => {
+      const sw = el("input", { class: "sw", type: "checkbox", checked: Boolean(s.enabled), "aria-label": "Aktifkan skill " + s.name });
+      sw.addEventListener("change", async () => {
+        sw.disabled = true;
+        try {
+          const res = await ctx.api("/api/ai/skills/" + encodeURIComponent(s.id), { method: "PATCH", json: { enabled: sw.checked } });
+          if (ctx.alive) drawSkills(res.items);
+        } catch (error) {
+          sw.checked = !sw.checked;
+          if (ctx.alive) say(els.skMsg, false, error.message);
+        } finally {
+          sw.disabled = false;
+        }
+      });
+      const editBtn = el("button", { type: "button", class: "btn small", text: "Edit" });
+      editBtn.addEventListener("click", () => openSkillForm(s));
+      const delBtn = el("button", { type: "button", class: "btn ghost small danger", text: "Hapus" });
+      delBtn.addEventListener("click", async () => {
+        const ok = await ask({ title: "Hapus Skill AI?", text: "Skill \"" + s.name + "\" akan dihapus permanen.", ok: "Hapus", danger: true });
+        if (!ok || !ctx.alive) return;
+        try {
+          const res = await ctx.api("/api/ai/skills/" + encodeURIComponent(s.id), { method: "DELETE" });
+          if (ctx.alive) {
+            drawSkills(res.items);
+            if (skEditId === s.id) els.skForm.hidden = true;
+            say(els.skMsg, true, "Skill dihapus.");
+          }
+        } catch (error) {
+          if (ctx.alive) say(els.skMsg, false, error.message);
+        }
+      });
+      return el("div", { class: "sk-row" },
+        el("div", { class: "sk-row-main" },
+          el("div", { class: "sk-row-top" },
+            el("b", { text: s.name }),
+            ...(s.scope || ["all"]).map((sc) => el("span", { class: "st-role", "data-role": sc === "all" ? "permanent" : "cache", text: SK_SCOPE_LABEL[sc] || sc })),
+            el("span", { class: "st-role", text: "~" + fmtInt(s.approx_tokens) + " tok" })),
+          el("span", { class: "sk-preview", text: s.content })),
+        el("div", { class: "sk-row-actions" }, sw, editBtn, delBtn));
+    }));
+  };
+  const loadSkills = async () => {
+    try {
+      const res = await ctx.api("/api/ai/skills");
+      if (ctx.alive) drawSkills(res.items);
+    } catch {}
+  };
+
+  ctx.on(els.skNewBtn, "click", () => openSkillForm(null));
+  ctx.on(els.skCancel, "click", () => { els.skForm.hidden = true; skEditId = ""; });
+  ctx.on(els.skScopes, "click", (event) => {
+    const btn = event.target.closest("[data-scope]");
+    if (!btn) return;
+    const sc = btn.dataset.scope;
+    if (sc === "all") {
+      skScopes = ["all"];
+    } else {
+      const filtered = skScopes.filter((x) => x !== "all");
+      if (filtered.includes(sc)) {
+        const next = filtered.filter((x) => x !== sc);
+        skScopes = next.length ? next : ["all"];
+      } else {
+        skScopes = [...filtered, sc];
+      }
+    }
+    syncScopeButtons();
+  });
+  ctx.on(els.skSave, "click", async () => {
+    const name = els.skName.value.trim();
+    const content = els.skContent.value.trim();
+    if (!name || !content) { say(els.skMsg, false, "Nama dan instruksi skill wajib diisi."); return; }
+    els.skSave.disabled = true;
+    try {
+      const path = skEditId ? "/api/ai/skills/" + encodeURIComponent(skEditId) : "/api/ai/skills";
+      const res = await ctx.api(path, { method: skEditId ? "PATCH" : "POST", json: { name, content, scope: skScopes } });
+      if (!ctx.alive) return;
+      drawSkills(res.items);
+      els.skForm.hidden = true;
+      skEditId = "";
+      say(els.skMsg, true, "Skill AI tersimpan dan langsung aktif.");
+    } catch (error) {
+      if (ctx.alive) say(els.skMsg, false, error.message);
+    } finally {
+      if (ctx.alive) els.skSave.disabled = false;
+    }
+  });
+  ctx.on(els.skImportBtn, "click", () => els.skFileInput.click());
+  ctx.on(els.skFileInput, "change", async () => {
+    const file = els.skFileInput.files?.[0];
+    els.skFileInput.value = "";
+    if (!file) return;
+    const text = (await file.text()).trim();
+    if (!text) { say(els.skMsg, false, "File skill kosong."); return; }
+    openSkillForm({ id: "", name: file.name.replace(/\.[^.]+$/, "").slice(0, 120) || "Imported Skill", content: text.slice(0, 50000), scope: ["all"] });
+  });
+  ctx.on(els.settingsNav, "click", (event) => {
+    if (event.target.closest('[data-settings="ai_usage"]')) loadAiMeta();
+    if (event.target.closest('[data-settings="ai_skills"]')) loadSkills();
+  });
 };
