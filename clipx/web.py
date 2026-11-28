@@ -1038,12 +1038,13 @@ def _apply_templates(pid, ids, body, cancel=None, emit=None):
                 logging.warning("template face fallback: %s", error)
         if faces:
             if crop["mode"] == "layout":
-                panes = [pane for pane in crop["layout"]["panes"] if pane["label"] != "gameplay"]
+                non_face = {"gameplay", "broll", "mv", "cinema", "stage1", "stage2", "stage3", "p1", "p2", "p3", "p4"}
+                panes = [pane for pane in crop["layout"]["panes"] if pane["label"] not in non_face]
                 for n, pane in enumerate(panes):
                     if n >= len(faces):
                         break
                     pane["src"] = faces[n]
-                    if body.id == "podcast_grid":
+                    if body.id in {"podcast_grid", "podcast_cards", "podcast_trio"}:
                         try:
                             keys = face.track_box(Path(source["path"]), source["width"], source["height"], clip["start"], clip["end"], faces[n], cancel=cancel)
                             if keys:
