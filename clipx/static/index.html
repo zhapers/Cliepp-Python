@@ -391,10 +391,13 @@
                 <div class="hook" data-el="hook" aria-hidden="true" hidden></div>
                 <img data-el="wm" class="wm" alt="" draggable="false" aria-hidden="true" hidden>
                 <div class="lay-dst" data-el="ldst" hidden></div>
+                <div class="split-dst" data-el="spdst" hidden></div>
+                <div class="free-dst" data-el="frdst" hidden></div>
                 <svg class="guide" data-el="guides" viewBox="0 0 1080 1920" preserveAspectRatio="none" aria-hidden="true" hidden></svg>
                 <div class="safe-overlay" data-el="safeOverlay" aria-hidden="true"></div>
               </div>
             </div>
+            <div class="canvas-bar" data-el="canvasBar" hidden></div>
             <div class="pv-slot" data-el="outpane">
               <span class="pv-badge out" data-el="outbadge">Output</span>
               <div class="frame frame-out" data-el="outframe" aria-label="Pratinjau hasil ekspor">
@@ -416,6 +419,10 @@
             <button class="ibtn" type="button" data-el="fsfwd" aria-label="Maju 5 detik" title="Maju 5 detik"><svg class="bi" aria-hidden="true"><use href="#bi-arrow-clockwise"/></svg></button>
             <span class="time" data-el="fstime">0:00 / 0:00</span>
             <span class="rng"><input class="fs-seek" type="range" min="0" max="1" step="0.01" value="0" data-el="fsseek" aria-label="Posisi dalam klip"></span>
+            <div class="seg fs-mode" data-el="fsmode" role="group" aria-label="Mode layar penuh">
+              <button type="button" data-fsv="edit" aria-pressed="true">Edit</button>
+              <button type="button" data-fsv="output" aria-pressed="false">Output</button>
+            </div>
             <button class="ibtn" type="button" data-el="fsexit" aria-label="Keluar layar penuh" title="Keluar layar penuh (F atau Esc)"><svg class="bi" aria-hidden="true"><use href="#bi-fullscreen-exit"/></svg></button>
           </div>
         </div>
@@ -430,7 +437,13 @@
           </div>
           <span class="tp-end">
             <button class="btn ghost small tp-mute" type="button" data-el="mute" aria-pressed="false">Bisukan</button>
-            <button class="ibtn" type="button" data-el="fs" aria-label="Layar penuh" title="Layar penuh (F)"><svg class="bi" aria-hidden="true"><use href="#bi-fullscreen"/></svg></button>
+            <div class="fs-wrap" data-el="fswrap">
+              <button class="ibtn" type="button" data-el="fs" aria-label="Layar penuh" aria-haspopup="true" aria-expanded="false" title="Layar penuh (F)"><svg class="bi" aria-hidden="true"><use href="#bi-fullscreen"/></svg></button>
+              <div class="pop fs-pop" data-el="fspop" role="menu" aria-label="Pilih layar penuh" hidden>
+                <button type="button" role="menuitem" data-fs-pick="edit" aria-pressed="true">Layar penuh Edit</button>
+                <button type="button" role="menuitem" data-fs-pick="output" aria-pressed="false">Layar penuh Output</button>
+              </div>
+            </div>
           </span>
         </div>
       </section>
@@ -451,9 +464,10 @@
         </div>
         <h2 class="inspector-title" data-el="inspectorTitle">Takarir</h2>
         <div class="tab" role="tabpanel" id="tp-layout" aria-labelledby="tb-layout" data-panel="layout" hidden>
-          <h3>Tata letak siap pakai</h3><p class="hint">Pilih susunan gambar untuk klip ini.</p>
+          <h3>Tata letak siap pakai</h3><p class="hint">Pilih susunan gambar untuk klip ini. Semua layout bisa langsung diedit di pratinjau Edit.</p>
           <div class="layout-tiles" data-el="layoutTemplates"></div>
           <label class="check"><input type="checkbox" data-el="detectFaces"> Deteksi wajah</label>
+          <button class="btn small" type="button" data-el="layoutCustomize">Atur detail panel &amp; gerakan</button>
           <p class="hint" data-el="captionAnchor"></p><p class="msg" data-el="layoutmsg" aria-live="polite"></p>
         </div>
         <div class="tab" role="tabpanel" id="tp-style" aria-labelledby="tb-style" data-panel="style">
@@ -516,7 +530,7 @@
             <div class="ltpl" data-el="ltpl" role="group" aria-label="Template bingkai"></div>
             <div class="kvs">
               <div class="kv"><span id="l-mo">Gerakan</span>
-                <span class="kv-val"><span class="seg" data-el="lmo" role="group" aria-labelledby="l-mo"><button type="button" data-v="none">Tidak ada</button><button type="button" data-v="zoom_in">Perbesar</button><button type="button" data-v="zoom_out">Perkecil</button></span></span></div>
+                <span class="kv-val"><span class="seg" data-el="lmo" role="group" aria-labelledby="l-mo"><button type="button" data-v="none">Tidak ada</button><button type="button" data-v="zoom_in">Perbesar</button><button type="button" data-v="zoom_out">Perkecil</button><button type="button" data-v="pan_left">Geser kiri</button><button type="button" data-v="pan_right">Geser kanan</button><button type="button" data-v="pulse">Denyut</button></span></span></div>
             </div>
             <div class="field"><span class="label">Preset saya</span>
               <div class="lpresets" data-el="lpresets"><span class="hint">Memuat</span></div>
@@ -531,13 +545,14 @@
               <div class="sp-rect" data-l="3" tabindex="0" aria-label="Area sumber D. Panah memindah, Shift dan panah mengubah ukuran."><span>D</span><i class="fh" data-fh="nw"></i><i class="fh" data-fh="n"></i><i class="fh" data-fh="ne"></i><i class="fh" data-fh="e"></i><i class="fh" data-fh="se"></i><i class="fh" data-fh="s"></i><i class="fh" data-fh="sw"></i><i class="fh" data-fh="w"></i></div>
             </div>
             <button class="btn" type="button" data-el="lfaces" hidden>Atur wajah otomatis</button>
+            <div class="bar" data-el="lpaneActs"><button class="btn small" type="button" data-el="laddpane">+ Tambah panel</button><button class="btn small" type="button" data-el="lpanedown" title="Pindah panel aktif ke belakang panel lain">Ke belakang</button><button class="btn small" type="button" data-el="lpaneup" title="Pindah panel aktif ke depan panel lain">Ke depan</button></div>
             <div class="field"><span class="label">Pelacakan wajah</span>
               <div class="ltrack" data-el="ltrack"></div>
               <span class="hint">Lacak wajah dalam area sumber tiap panel sepanjang klip.</span>
             </div>
             <div class="kvs">
               <div class="kv"><span id="l-bg">Latar</span>
-                <span class="kv-val"><span class="seg" data-el="lbg" role="group" aria-labelledby="l-bg"><button type="button" data-v="blur">Buram</button><button type="button" data-v="black">Hitam</button><button type="button" data-v="color">Warna</button></span><input class="input" type="color" data-el="lcolor" aria-label="Warna latar"></span></div>
+                <span class="kv-val"><span class="seg" data-el="lbg" role="group" aria-labelledby="l-bg"><button type="button" data-v="blur">Buram</button><button type="button" data-v="blur_dark">Buram gelap</button><button type="button" data-v="black">Hitam</button><button type="button" data-v="color">Warna</button></span><input class="input" type="color" data-el="lcolor" aria-label="Warna latar"></span></div>
               <label class="kv" data-el="lratiowrap" hidden><span>Rasio atas / bawah</span><input class="input" type="range" min="0.2" max="0.8" step="0.01" data-el="lratio"><b data-el="lratiov"></b></label>
               <label class="kv"><span>Jarak</span><input class="input" type="range" min="0" max="80" step="1" data-el="lgap"><b data-el="lgapv"></b></label>
               <label class="kv"><span>Sudut</span><input class="input" type="range" min="0" max="120" step="1" data-el="lrad"><b data-el="lradv"></b></label>
