@@ -4163,9 +4163,37 @@ def test_win10_compat():
          patch("ctypes.WinDLL") as windll:
         windll.return_value.MessageBoxW.return_value = 7  # IDNO
         check("desktop main returns 1 cleanly when webview2 missing", desktop.main() == 1)
+    root_cfg = Path(__file__).resolve().parent / "Cliepp.exe.config"
+    check("Cliepp.exe.config exists beside spec for MOTW Zone.Identifier", root_cfg.is_file() and "loadFromRemoteSources" in root_cfg.read_text(encoding="utf-8"))
+
+
+def test_editor_prefs():
+    from clipx import config, web
+    from fastapi.testclient import TestClient
+    print("Editor preferences (Auto-Save & Undo limit) checks")
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        with patch.object(config, "APP_DIR", tmp), patch.object(web, "APP_DIR", tmp):
+            check("default editor prefs", config.load_editor_prefs() == {
+                "autosave_enabled": True, "autosave_mode": "changes",
+                "autosave_changes": 1, "autosave_minutes": 2, "undo_limit": 100,
+            })
+            with TestClient(web.app, base_url="http://127.0.0.1") as client:
+                r = client.get("/api/config")
+                check("config exposes editor prefs", r.status_code == 200 and r.json()["editor"]["undo_limit"] == 100)
+                r = client.put("/api/settings/editor", json={
+                    "autosave_enabled": False, "autosave_mode": "interval",
+                    "autosave_minutes": 5, "undo_limit": 250,
+                })
+                check("update editor prefs >100 undo", r.status_code == 200 and r.json()["editor"]["undo_limit"] == 250 and r.json()["editor"]["autosave_enabled"] is False)
+                r = client.put("/api/settings/editor", json={"undo_limit": 40, "autosave_mode": "changes", "autosave_changes": 8})
+                check("update editor prefs <100 undo", r.status_code == 200 and r.json()["editor"]["undo_limit"] == 40 and r.json()["editor"]["autosave_changes"] == 8)
+                check("reject out-of-range undo_limit", client.put("/api/settings/editor", json={"undo_limit": 5}).status_code == 400)
+                check("reject invalid autosave_mode", client.put("/api/settings/editor", json={"autosave_mode": "hourly"}).status_code == 400)
 
 
 def main() -> int:
+    test_editor_prefs()
     test_win10_compat()
     test_updater_portable()
     test_whisper_models()
