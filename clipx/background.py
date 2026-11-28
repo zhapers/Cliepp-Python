@@ -88,9 +88,21 @@ def close_session():
 atexit.register(close_session)
 
 
+def _resize_rgb(rgb, size: tuple[int, int]):
+    import numpy as np
+    from PIL import Image
+    return np.asarray(Image.fromarray(rgb).resize(size, Image.Resampling.BILINEAR), dtype=np.float32)
+
+
+def _resize_mask(mask, size: tuple[int, int]):
+    import numpy as np
+    from PIL import Image
+    img = Image.fromarray(np.asarray(mask, dtype=np.float32), mode="F").resize(size, Image.Resampling.BILINEAR)
+    return np.asarray(img, dtype=np.float32).clip(0, 1)
+
+
 def _segment(rgb, model, cancel):
     global _session, _session_model
-    import cv2
     import numpy as np
     while not _session_lock.acquire(timeout=.1):
         _cancel(cancel)
@@ -114,7 +126,7 @@ def _segment(rgb, model, cancel):
                     base_options=BaseOptions(model_asset_path=str(path)), output_confidence_masks=True))
             _session_model = model
         if model == "quality":
-            image = cv2.resize(rgb, (320, 320)).astype(np.float32) / 255
+            image = _resize_rgb(rgb, (320, 320)) / 255
             image = (image - np.array([.485, .456, .406], np.float32)) / np.array([.229, .224, .225], np.float32)
             tensor = image.transpose(2, 0, 1)[None].copy()
             mask = _session.run(None, {_session.get_inputs()[0].name: tensor})[0][0, 0]
@@ -124,7 +136,7 @@ def _segment(rgb, model, cancel):
             result = _session.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)))
             mask = result.confidence_masks[-1].numpy_view().copy()
         _cancel(cancel)
-        return cv2.resize(mask, (rgb.shape[1], rgb.shape[0])).clip(0, 1)
+        return _resize_mask(mask, (rgb.shape[1], rgb.shape[0]))
     finally:
         _session_lock.release()
 
