@@ -64,39 +64,99 @@ DEFAULT_CLIP_CROP = {
 def default_clip_crop() -> dict:
     """Return an isolated copy of the default split layout crop for new clips."""
     return deepcopy(DEFAULT_CLIP_CROP)
-def _pane(role, src, x, y, w, h, **extra):
-    return {"label": role, "src": dict(src), "dst": dict(x=x, y=y, w=w, h=h), "shape": "rect", **extra}
+def _pane(role, src, x, y, w, h, *, shape="rect", **extra):
+    return {"label": role, "src": dict(src), "dst": dict(x=x, y=y, w=w, h=h), "shape": shape, **extra}
 
-def _template(tid, name, description, panes=None, *, mode="layout", seam=.5, anchor=.7, **extra):
+
+def _template(tid, name, description, panes=None, *, mode="layout", seam=.5, anchor=.7, category="general",
+              bg="blur", color="#101014", gap=0, radius=0, border=0, border_color="#ffffff", motion="none", **extra):
     crop = {"mode": mode, "keyframes": [], "zoom": 1, "y": .5, "template": tid, **extra}
     if panes:
-        crop["layout"] = {"template": tid, "bg": "blur", "color": "#101014", "gap": 0,
-                          "radius": 0, "border": 0, "border_color": "#ffffff", "motion": "none", "panes": panes}
-    zones = ([{"role": "blur", **_FULL}] if panes else []) + [
-        {"role": p["label"], **p["dst"]} for p in panes or []]
+        crop["layout"] = {"template": tid, "bg": bg, "color": color, "gap": gap,
+                          "radius": radius, "border": border, "border_color": border_color,
+                          "motion": motion, "panes": panes}
+    zones = ([{"role": bg, **_FULL}] if panes else []) + [
+        {"role": p["label"], "shape": p.get("shape", "rect"), **p["dst"]} for p in panes or []]
     if not panes:
-        zones = ([{"role": "facecam", "x": 0, "y": 0, "w": 1, "h": .5},
-                  {"role": "gameplay", "x": 0, "y": .5, "w": 1, "h": .5}] if mode == "split" else
-                 [{"role": "facecam", **_FULL}])
-    return dict(id=tid, name=name, description=description, kind=mode, crop=crop,
+        zones = ([{"role": "facecam", "shape": "rect", "x": 0, "y": 0, "w": 1, "h": .5},
+                  {"role": "gameplay", "shape": "rect", "x": 0, "y": .5, "w": 1, "h": .5}] if mode == "split" else
+                 [{"role": "facecam", "shape": "rect", **_FULL}])
+    return dict(id=tid, name=name, description=description, category=category, kind=mode, crop=crop,
                 preview={"zones": zones, "seam_y": seam, "caption_y": anchor})
 
+
 LAYOUT_TEMPLATES = {item["id"]: item for item in (
+    # Gaming & Streamer
     _template("streamer_stack", "Streamer Stack", "Facecam atas, gameplay utuh, latar blur.", [
         _pane("facecam", _FACECAM, 0, 0, 1, .35),
-        _pane("gameplay", _FULL, 0, .35, 1, .31640625, fit="contain")], seam=.345),
+        _pane("gameplay", _FULL, 0, .35, 1, .31640625, fit="contain")], seam=.345, category="gaming"),
     _template("reverse_stack", "Tumpuk Balik", "Gameplay atas, facecam besar di bawah.", [
         _pane("gameplay", _FULL, 0, 0, 1, .31640625, fit="contain"),
-        _pane("facecam", _FACECAM, 0, .33, 1, .67)], seam=.33, anchor=.6),
+        _pane("facecam", _FACECAM, 0, .33, 1, .67)], seam=.33, anchor=.6, category="gaming"),
     _template("cinema_pip", "Sinema + PiP", "Gameplay utuh dengan facecam mengambang.", [
         _pane("gameplay", _FULL, 0, .34, 1, .31640625, fit="contain"),
-        _pane("facecam", _FACECAM, .62, .12, .32, .19, radius=48)], seam=.32),
-    _template("dual_split", "Bagi Dua 50:50", "Dua panel sama tinggi.", mode="split",
-              split={"ratio": .5, "swap": False, "a": _FACECAM.copy(), "b": _FULL.copy()}),
-    _template("full_vertical", "Vertikal Penuh", "Vertikal penuh mengikuti wajah.", mode="face", seam=None),
+        _pane("facecam", _FACECAM, .62, .12, .32, .19, radius=48)], seam=.32, category="gaming"),
+    _template("gamer_bubble", "Gamer Balon", "Gameplay penuh dengan kamera bulat di sudut.", [
+        _pane("gameplay", _FULL, 0, 0, 1, 1),
+        _pane("facecam", _FACECAM, .62, .06, .33, .19, shape="circle")],
+        seam=None, anchor=.72, border=4, border_color="#F5C451", category="gaming"),
+    _template("squad_grid4", "Kisi 4 Squad", "Empat kamera mabar / kolaborasi 2x2.", [
+        _pane("p1", {"x": 0, "y": 0, "w": .5, "h": .5}, 0, 0, .5, .5),
+        _pane("p2", {"x": .5, "y": 0, "w": .5, "h": .5}, .5, 0, .5, .5),
+        _pane("p3", {"x": 0, "y": .5, "w": .5, "h": .5}, 0, .5, .5, .5),
+        _pane("p4", {"x": .5, "y": .5, "w": .5, "h": .5}, .5, .5, .5, .5)],
+        bg="black", gap=10, radius=18, seam=.5, anchor=.5, category="gaming"),
+    # Podcast & Interview
     _template("podcast_grid", "Podcast 2 Orang", "Dua pembicara dalam panel atas dan bawah.", [
         _pane("speaker1", {"x": 0, "y": 0, "w": .5, "h": 1}, 0, 0, 1, .5),
-        _pane("speaker2", {"x": .5, "y": 0, "w": .5, "h": 1}, 0, .5, 1, .5)]),
+        _pane("speaker2", {"x": .5, "y": 0, "w": .5, "h": 1}, 0, .5, 1, .5)], category="podcast"),
+    _template("podcast_cards", "Kartu Podcast", "Dua kartu pembicara membulat dengan latar blur gelap.", [
+        _pane("speaker1", {"x": 0, "y": 0, "w": .5, "h": 1}, .05, .06, .9, .4),
+        _pane("speaker2", {"x": .5, "y": 0, "w": .5, "h": 1}, .05, .5, .9, .4)],
+        bg="blur_dark", radius=32, seam=.48, anchor=.48, category="podcast"),
+    _template("podcast_trio", "Podcast 3 Orang", "Dua host di atas, satu tamu lebar di bawah.", [
+        _pane("speaker1", {"x": 0, "y": .05, "w": .36, "h": .9}, .03, .06, .455, .41),
+        _pane("speaker2", {"x": .64, "y": .05, "w": .36, "h": .9}, .515, .06, .455, .41),
+        _pane("speaker3", {"x": .25, "y": .05, "w": .5, "h": .9}, .03, .5, .94, .43)],
+        bg="blur_dark", radius=24, seam=.485, anchor=.76, category="podcast"),
+    _template("podcast_duo_broll", "Host + B-Roll", "Dua pembicara di atas dengan B-roll penuh di bawah.", [
+        _pane("speaker1", {"x": 0, "y": 0, "w": .5, "h": 1}, 0, 0, .5, .42),
+        _pane("speaker2", {"x": .5, "y": 0, "w": .5, "h": 1}, .5, 0, .5, .42),
+        _pane("broll", _FULL, 0, .43, 1, .57)],
+        bg="black", seam=.425, anchor=.72, category="podcast"),
+    # K-Pop & Music Promotion
+    _template("music_vinyl", "Promo Musik", "Kartu video musik di tengah dengan denyut halus & latar gelap.", [
+        _pane("mv", {"x": .18, "y": 0, "w": .64, "h": 1}, .09, .11, .82, .46, radius=44)],
+        bg="blur_dark", motion="pulse", seam=.58, anchor=.72, category="kpop_music"),
+    _template("music_lyric_card", "Kartu Lirik 16:9", "Frame MV utuh di atas untuk promo lirik & terjemahan bawah.", [
+        _pane("mv", _FULL, .05, .15, .9, .34, fit="contain", radius=28)],
+        bg="blur_dark", motion="zoom_in", seam=.5, anchor=.68, category="kpop_music"),
+    _template("kpop_triptych", "K-Pop 3 Panel", "Tiga panel panggung berjajar vertikal dengan gerak beat.", [
+        _pane("stage1", {"x": 0, "y": 0, "w": .55, "h": 1}, .04, .04, .92, .29),
+        _pane("stage2", {"x": .22, "y": 0, "w": .56, "h": 1}, .04, .355, .92, .29),
+        _pane("stage3", {"x": .45, "y": 0, "w": .55, "h": 1}, .04, .67, .92, .29)],
+        bg="black", radius=16, motion="pulse", seam=.66, anchor=.5, category="kpop_music"),
+    _template("kpop_fancam_focus", "Fancam Fokus", "Potret vertikal penuh fokus panggung dengan denyut beat.", [
+        _pane("facecam", {"x": .22, "y": 0, "w": .56, "h": 1}, 0, 0, 1, 1)],
+        bg="black", motion="pulse", seam=None, anchor=.74, category="kpop_music"),
+    # Motion & Cinematic
+    _template("cinema_letterbox", "Sinema Letterbox", "Layar lebar sinematik di tengah dengan bar hitam atas bawah.", [
+        _pane("cinema", _FULL, 0, .28, 1, .44, fit="contain")],
+        bg="black", seam=.73, anchor=.78, category="motion"),
+    _template("motion_kenburns", "Motion Zoom", "Zoom in halus bertenaga untuk klip motion & b-roll.", [
+        _pane("cinema", _FULL, 0, 0, 1, 1)],
+        bg="black", motion="zoom_in", seam=None, anchor=.72, category="motion"),
+    _template("motion_pan_sweep", "Motion Geser", "Kamera menggeser mulus melintasi adegan lanskap.", [
+        _pane("cinema", _FULL, 0, 0, 1, 1)],
+        bg="black", motion="pan_right", seam=None, anchor=.72, category="motion"),
+    # General / Reaction
+    _template("reaction_split", "Reaksi / Tutorial", "Video utama di atas, kartu reaksi/komentator di bawah.", [
+        _pane("gameplay", _FULL, 0, .04, 1, .45, fit="contain"),
+        _pane("facecam", _FACECAM, .06, .52, .88, .42, radius=28)],
+        bg="blur_dark", seam=.505, anchor=.5, category="general"),
+    _template("dual_split", "Bagi Dua 50:50", "Dua panel sama tinggi.", mode="split",
+              split={"ratio": .5, "swap": False, "a": _FACECAM.copy(), "b": _FULL.copy()}, category="general"),
+    _template("full_vertical", "Vertikal Penuh", "Vertikal penuh mengikuti wajah.", mode="face", seam=None, category="general"),
 )}
 
 def resolve_layout_template(tid: str) -> dict:
