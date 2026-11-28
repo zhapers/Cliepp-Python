@@ -200,7 +200,7 @@ def _run_desktop() -> int:
     import uvicorn
     import webview
     from webview.dom import DOMEventHandler, _dnd_state
-    from . import web
+    from . import __version__, web
     from .config import APP_DIR
 
     webview.settings["OPEN_DEVTOOLS_IN_DEBUG"] = False
@@ -209,7 +209,7 @@ def _run_desktop() -> int:
     sock.bind(("127.0.0.1", 0))
     sock.listen(128)
     port = sock.getsockname()[1]
-    url = f"http://127.0.0.1:{port}"
+    url = f"http://127.0.0.1:{port}/?v={__version__}"
     APP_DIR.mkdir(parents=True, exist_ok=True)
     port_file = APP_DIR / "desktop.json"
     port_file.write_text(json.dumps({"pid": os.getpid(), "port": port, "url": url}), encoding="utf-8")
