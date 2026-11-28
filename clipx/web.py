@@ -298,7 +298,7 @@ def _idle(pid):
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/config")
@@ -621,6 +621,22 @@ def get_project(pid: str):
 @app.get("/api/branding")
 def get_branding():
     return load_branding()
+
+
+@app.get("/api/sfx/library")
+def get_sfx_library():
+    from .sfx import sfx_library
+    return {"sfx": sfx_library()}
+
+
+@app.get("/api/sfx/builtin/{sfx_id}")
+def get_builtin_sfx(sfx_id: str):
+    from .sfx import ensure_sfx
+    try:
+        path = ensure_sfx(sfx_id)
+    except ValueError as error:
+        raise HTTPException(404, str(error)) from error
+    return FileResponse(path, media_type="audio/wav", filename=f"{sfx_id}.wav")
 
 
 @app.put("/api/branding")
