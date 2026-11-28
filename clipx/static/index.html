@@ -192,6 +192,7 @@
         <div class="bar"><input class="input" id="tlang" data-el="tlang" style="width:90px" placeholder="id, es" maxlength="12" spellcheck="false" aria-label="Kode bahasa tujuan"><button class="btn" type="button" data-el="translate">Terjemahkan</button></div>
       </div>
       <span class="grow" style="flex:1"></span>
+      <button class="autosave-hint" type="button" data-el="autosaveHint"></button>
       <button class="btn" type="button" data-el="batchTemplate">Terapkan template ke semua</button>
       <div class="bar">
         <button class="btn ghost small" type="button" data-el="selall">Pilih semua</button>
@@ -255,6 +256,7 @@
       <button class="ibtn" type="button" data-el="clipNext" aria-label="Klip berikutnya"><svg class="bi" aria-hidden="true"><use href="#bi-chevron-right"/></svg></button>
       <b data-el="title">Klip</b>
       <span class="sub" data-el="sub"></span>
+      <button class="autosave-hint" type="button" data-el="autosaveHint"></button>
       <a class="hint" data-el="brandnote" hidden></a>
       <p class="msg" data-el="msg" aria-live="polite"></p>
     </div>
@@ -1026,6 +1028,50 @@
       <section class="stack models" data-settings-panel="caption" hidden><h2 class="panel-t">Klip & Caption</h2><p class="hint">Jumlah dan durasi klip ditentukan di Beranda. Layout, caption, dan hook tersedia di inspector studio; cakupan gaya tetap bisa dipilih untuk klip atau seluruh project.</p><a class="btn" href="#/brand">Buka Brand Kit utama</a></section>
       <section class="stack models keyboard" aria-labelledby="keyboard-t" data-keyboard data-settings-panel="display" hidden>
         <div class="field" style="max-width:240px"><label for="ui-lang">Bahasa aplikasi</label><select class="input" id="ui-lang" data-el="uilang"><option value="en">English</option><option value="id">Indonesia</option></select></div>
+        <div class="panel pad stack models">
+          <h2 class="panel-t">Penyimpanan Otomatis &amp; Riwayat Undo</h2>
+          <label class="gpu-row" for="as-enabled">
+            <span class="gpu-txt"><span class="gpu-val">Auto-save otomatis</span><span class="hint">Simpan perubahan judul, hook, deskripsi, takarir, timeline, dan layout secara otomatis. Jika dimatikan, gunakan tombol Simpan atau Ctrl+S.</span></span>
+            <input class="sw" type="checkbox" id="as-enabled" data-el="asEnabled">
+          </label>
+          <div class="row" data-el="asOptions">
+            <div class="field">
+              <label for="as-mode">Pemicu Auto-save</label>
+              <select class="input" id="as-mode" data-el="asMode">
+                <option value="changes">Setiap berapa kali perubahan</option>
+                <option value="interval">Setiap berapa menit sekali</option>
+              </select>
+            </div>
+            <div class="field" data-el="asChangesWrap">
+              <label for="as-changes">Simpan tiap (perubahan)</label>
+              <input class="input" id="as-changes" type="number" min="1" max="100" step="1" data-el="asChanges">
+            </div>
+            <div class="field" data-el="asMinutesWrap" hidden>
+              <label for="as-minutes">Simpan tiap (menit)</label>
+              <input class="input" id="as-minutes" type="number" min="1" max="60" step="1" data-el="asMinutes">
+            </div>
+          </div>
+          <div class="row">
+            <div class="field" style="max-width:240px">
+              <label for="undo-limit">Batas langkah Undo / Redo (10 - 2000)</label>
+              <input class="input" id="undo-limit" type="number" min="10" max="2000" step="1" data-el="undoLimit">
+            </div>
+            <div class="field" style="align-self:end">
+              <div class="bar">
+                <button class="btn" type="button" data-el="edSave">Simpan pengaturan editor</button>
+                <button class="btn ghost" type="button" data-el="edReset">Reset bawaan</button>
+              </div>
+            </div>
+          </div>
+          <details class="advanced">
+            <summary>Cakupan Undo / Redo di Studio</summary>
+            <div class="stack" style="margin-top:8px">
+              <p class="hint"><strong>Termasuk dalam Undo / Redo:</strong> potongan &amp; pemisahan timeline, kecepatan, transisi, klip audio, keyframe volume, crop/zoom/layout/template, edit kata &amp; perbaikan typo takarir, gaya takarir (proyek atau klip), judul, hook, deskripsi, overlay teks/gambar/video, dan Brand Kit khusus proyek.</p>
+              <p class="hint"><strong>Tidak dapat di-Undo (aksi server/global):</strong> Cari ulang AI, impor .srt, reset takarir penuh, terjemahan AI, hapus atau duplikat klip, pelacakan wajah berjalan, dan hasil ekspor video.</p>
+            </div>
+          </details>
+          <p class="msg" data-el="edMsg" role="status" aria-live="polite"></p>
+        </div>
         <div class="keyboard-head"><h2 class="panel-t" id="keyboard-t">Pintasan keyboard</h2><button class="btn ghost small" type="button" data-el="keyreset">Atur ulang semua</button></div>
         <p class="hint" id="keyboard-help">Pilih pintasan lalu tekan kombinasi tombol. Esc membatalkan. Perubahan tersimpan otomatis. Pintasan Simpan tetap bekerja saat mengetik; pintasan lain bekerja di luar kolom teks.</p>
         <div class="keyboard-list" data-el="keylist" aria-describedby="keyboard-help"></div>
