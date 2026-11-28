@@ -252,6 +252,15 @@ const LAYOUTS = {
   kenburns: { name: "Ken Burns", motion: "zoom_in", src: [lrect(0, 0, 1, 1)], dst: () => [lrect(0, 0, 1, 1)] },
   duo_face: { name: "Dua wajah", gap: 6, src: [lrect(.05, .1, .4, .8), lrect(.55, .1, .4, .8)],
     dst: (a) => a < 1 ? [lrect(0, 0, 1, .5), lrect(0, .5, 1, .5)] : [lrect(0, 0, .5, 1), lrect(.5, 0, .5, 1)] },
+  gamer_bubble: { name: "Gamer Balon", full: "Gameplay penuh + kamera bulat", border: 4, border_color: "#F5C451", float: [1], circle: [1],
+    src: [lrect(0, 0, 1, 1), lrect(.7, 0, .3, .3)],
+    dst: (a) => a < 1 ? [lrect(0, 0, 1, 1), lrect(.62, .06, .33, .19)] : [lrect(0, 0, 1, 1), lrect(.72, .06, .22, .22 * a)] },
+  podcast_cards: { name: "Kartu Podcast", bg: "blur_dark", radius: 32, src: [lrect(0, 0, .5, 1), lrect(.5, 0, .5, 1)],
+    dst: (a) => a < 1 ? [lrect(.05, .06, .9, .4), lrect(.05, .5, .9, .4)] : [lrect(.04, .1, .44, .8), lrect(.52, .1, .44, .8)] },
+  music_vinyl: { name: "Promo Musik", bg: "blur_dark", radius: 44, motion: "pulse", src: [lrect(.18, 0, .64, 1)],
+    dst: (a) => [a < 1 ? lrect(.09, .11, .82, .46) : lrect(.25, .08, .5, .84)] },
+  cinema_letterbox: { name: "Letterbox", full: "Sinema Letterbox", bg: "black", src: [lrect(0, 0, 1, 1)],
+    dst: (a) => [a < 1 ? lrect(0, .28, 1, .44) : lrect(0, .1, 1, .8)] },
 };
 // Box inside 0..1, min .05, 3 decimals; sizes floor so x + w never passes 1.
 const lclamp = (r) => {
@@ -273,7 +282,7 @@ function layDst(id, gap, W, H) {
 function layFrom(id, W, H) {
   const t = LAYOUTS[id], gap = t.gap || 0, dst = layDst(id, gap, W, H);
   return {
-    template: id, bg: t.bg || "blur", color: "#101014", gap, radius: t.radius || 0, border: t.border || 0, border_color: "#ffffff", motion: t.motion || "none",
+    template: id, bg: t.bg || "blur", color: t.color || "#101014", gap, radius: t.radius || 0, border: t.border || 0, border_color: t.border_color || "#ffffff", motion: t.motion || "none",
     panes: t.src.map((s, i) => ({ src: lclamp(s), dst: dst[i], shape: (t.circle || []).includes(i) ? "circle" : "rect", label: "ABCD"[i] })),
   };
 }
@@ -636,7 +645,14 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   }
   let project, clip, words = [], events = [], raf = 0;  let fmt = root.studio?.clipState.get(cid)?.fmt || ((lastFormats[0] && CONFIG.formats.includes(lastFormats[0])) ? lastFormats[0] : (CONFIG.formats[0] || "9:16"));
   let frameW = 0, frameH = 0, shownEvent = -2, shownWord = -1, selectedKf = -1, dragging = null, wordSel = null;
-  let previewPick = "";
+  let previewPick = "", activePane = 0, paneDragTarget = "dst";
+  let fsView = store.get("clipx.fsView", "edit") === "output" ? "output" : "edit";
+  let cbPos = null, cbDrag = null;
+  try {
+    const rawCb = JSON.parse(store.get("clipx.canvasBarFloat", "") || "null");
+    if (rawCb && Number.isFinite(rawCb.fx) && Number.isFinite(rawCb.fy)) cbPos = { fx: Math.max(0, Math.min(1, rawCb.fx)), fy: Math.max(0, Math.min(1, rawCb.fy)) };
+  } catch {}
+  let drawCanvasBar = () => {}, clampCanvasBar = () => {}, syncSplitOverlay = () => {}, syncFreeOverlay = () => {};
   els.back.href = "#/new";
   Header.use(ctx, { mid: els.hmid, acts: els.hacts });
 
@@ -701,9 +717,9 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       return keys.length ? { keys } : undefined;
     };
     return {
-      template: String(v.template || "custom").slice(0, 40), bg: ["blur", "black", "color"].includes(v.bg) ? v.bg : "blur", color: hex(v.color, "#101014"),
+      template: String(v.template || "custom").slice(0, 40), bg: ["blur", "blur_dark", "black", "color"].includes(v.bg) ? v.bg : "blur", color: hex(v.color, "#101014"),
       gap: num(v.gap, 80), radius: num(v.radius, 120), border: num(v.border, 20), border_color: hex(v.border_color, "#ffffff"),
-      motion: ["zoom_in", "zoom_out"].includes(v.motion) ? v.motion : "none",
+      motion: ["zoom_in", "zoom_out", "pan_left", "pan_right", "pulse"].includes(v.motion) ? v.motion : "none",
       panes: v.panes.map((p, i) => {
         const pane = { src: lclamp(p.src), dst: lclamp(p.dst), shape: p.shape === "circle" ? "circle" : "rect", label: String(p.label || "ABCD"[i]).slice(0, 20), fit: p.fit === "contain" ? "contain" : "cover" };
         if (Number.isFinite(p.radius)) pane.radius = num(p.radius, 120);
@@ -1014,18 +1030,24 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   });
   let placed = "";
   const layout = () => {
-    const box = els.screen.getBoundingClientRect();
+    const fsActive = document.fullscreenElement === els.screen;
+    const box = (fsActive && els.pvstage ? els.pvstage : els.screen).getBoundingClientRect();
     const dual = showDual();
-    els.outpane.hidden = !dual;
+    const showOut = dual || (fsActive && fsView === "output");
+    const showEdit = !fsActive || fsView === "edit";
+    els.editpane.hidden = !showEdit;
+    els.outpane.hidden = !showOut;
     els.editbadge.hidden = !dual;
     els.pvdual.setAttribute("aria-pressed", String(dualOn));
-    const padX = dual ? 44 : 24, padY = dual ? 46 : 24;
+    const barVis = els.canvasBar && !els.canvasBar.hidden && !cbPos && !(fsActive && fsView === "output");
+    const barW = barVis ? 124 : 0;
+    const padX = (dual ? 44 : 24) + barW, padY = fsActive ? 8 : (dual ? 46 : 24);
     const w = Math.max(0, dual ? (box.width - padX) / 2 : box.width - padX), h = Math.max(0, box.height - padY), aspect = size();
     let nextW, nextH;
     if (w / h > aspect) { nextH = h; nextW = h * aspect; } else { nextW = w; nextH = w / aspect; }
     nextW = Math.floor(nextW);
     nextH = Math.floor(nextH);
-    if (nextW === frameW && nextH === frameH && els.outframe.style.width === nextW + "px") return;
+    if (nextW === frameW && nextH === frameH && els.outframe.style.width === nextW + "px") { clampCanvasBar(); return; }
     frameW = nextW;
     frameH = nextH;
     for (const f of [els.frame, els.outframe]) { f.style.width = frameW + "px"; f.style.height = frameH + "px"; }
@@ -1033,8 +1055,10 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     shownEvent = -2;
     drawOv();
     paint();
+    syncFreeOverlay();
     placeMark();
     drawHook(true);
+    clampCanvasBar();
   };
   // .screen is sized by the grid/flex layout only; .frame is absolutely positioned inside it, so no RO feedback loop.
   const observer = new ResizeObserver(() => layout());
@@ -1159,18 +1183,29 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     else if (r && c.roundRect) c.roundRect(x, y, w, h, r);
     else c.rect(x, y, w, h);
   };
+  const applyLayoutMotion = (c, motion, t, dur, cw, ch) => {
+    if (!motion || motion === "none") return;
+    const p = dur ? Math.min(1, Math.max(0, t / dur)) : 0;
+    if (motion === "pan_left" || motion === "pan_right") {
+      const z = 1.12, f = motion === "pan_left" ? (1 - p) : p;
+      c.setTransform(z, 0, 0, z, -cw * (z - 1) * f, -ch * (z - 1) / 2);
+    } else {
+      const z = motion === "zoom_in" ? 1 + 0.12 * p
+        : motion === "zoom_out" ? 1.12 - 0.12 * p
+        : 1 + 0.06 * (0.5 - 0.5 * Math.cos(2 * Math.PI * t / 1.5));
+      c.setTransform(z, 0, 0, z, (cw * (1 - z)) / 2, (ch * (1 - z)) / 2);
+    }
+  };
   const drawLayout = (t) => {
     if (!layOn) return;
     const L = clip.crop.layout, c = lay2d, cw = els.lcv.width, ch = els.lcv.height;
-    const W = outWH[0], H = outWH[1], k = cw / W, live = video.readyState >= 2;
-    const sw = video.videoWidth, sh = video.videoHeight;
+    const W = outWH[0], H = outWH[1], k = cw / W, live = video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+    const sw = video.videoWidth || src.width || 1920, sh = video.videoHeight || src.height || 1080;
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, cw, ch);
-    if (L.bg !== "blur") { c.fillStyle = L.bg === "black" ? "#000" : L.color; c.fillRect(0, 0, cw, ch); }
-    if (L.motion !== "none") {
-      const p = len() ? Math.min(1, t / len()) : 0, z = 1 + 0.12 * (L.motion === "zoom_in" ? p : 1 - p);
-      c.setTransform(z, 0, 0, z, (cw * (1 - z)) / 2, (ch * (1 - z)) / 2);
-    }
+    if (L.bg === "blur_dark") { c.fillStyle = "rgba(0,0,0,0.48)"; c.fillRect(0, 0, cw, ch); }
+    else if (L.bg !== "blur") { c.fillStyle = L.bg === "black" ? "#000" : L.color; c.fillRect(0, 0, cw, ch); }
+    applyLayoutMotion(c, L.motion, t, len(), cw, ch);
     const border = Math.round(L.border * W / 1080), radius = Math.round(L.radius * W / 1080);
     for (let i = 0; i < L.panes.length; i++) {
       const p = L.panes[i], circle = p.shape === "circle";
@@ -1182,6 +1217,13 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
         dy += Math.floor((dh - side) / 4) * 2;
         dw = dh = side;
       }
+      const rw = even(ps.w * sw), rh = even(ps.h * sh);
+      if (p.fit === "contain" && !circle) {
+        const fit = Math.min(dw / rw, dh / rh), fw = even(rw * fit), fh = even(rh * fit);
+        dx += Math.floor((dw - fw) / 2);
+        dy += Math.floor((dh - fh) / 2);
+        dw = fw; dh = fh;
+      }
       const r = Math.min(Number.isFinite(p.radius) ? Math.round(p.radius * W / 1080) : radius, dw / 2, dh / 2);
       if (border) {
         layPath(c, circle, (dx - border) * k, (dy - border) * k, (dw + 2 * border) * k, (dh + 2 * border) * k, r ? (r + border) * k : 0);
@@ -1192,11 +1234,8 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       layPath(c, circle, dx * k, dy * k, dw * k, dh * k, r * k);
       c.clip();
       if (live) {
-        const rw = ps.w * sw, rh = ps.h * sh;
-        if (p.fit === "contain") {
-          const scale = Math.min(dw / rw, dh / rh), w = rw * scale, h = rh * scale;
-          c.fillStyle = "#000"; c.fillRect(dx * k, dy * k, dw * k, dh * k);
-          c.drawImage(video, ps.x * sw, ps.y * sh, rw, rh, (dx + (dw - w) / 2) * k, (dy + (dh - h) / 2) * k, w * k, h * k);
+        if (p.fit === "contain" && !circle) {
+          c.drawImage(video, ps.x * sw, ps.y * sh, ps.w * sw, ps.h * sh, dx * k, dy * k, dw * k, dh * k);
         } else {
           const scale = Math.max(dw / rw, dh / rh), vw = dw / scale, vh = dh / scale;
           c.drawImage(video, ps.x * sw + (rw - vw) / 2, ps.y * sh + (rh - vh) / 2, vw, vh, dx * k, dy * k, dw * k, dh * k);
@@ -1222,28 +1261,32 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     const mode = effectiveMode();
     if (mode === "layout") {
       if (srcVid === video && !els.lcv.hidden && els.lcv.width) { c2d.drawImage(els.lcv, 0, 0, ocw, och); return; }
-      const L = clip.crop.layout, W = outWH[0], H = outWH[1], k = frameW / W, live = srcVid.readyState >= 2;
-      const sw = srcVid.videoWidth, sh = srcVid.videoHeight;
-      if (L.bg !== "blur") { c2d.fillStyle = L.bg === "black" ? "#000" : L.color; c2d.fillRect(0, 0, ocw, och); }
+      const L = clip.crop.layout, W = outWH[0], H = outWH[1], k = frameW / W, live = srcVid.readyState >= 2 && srcVid.videoWidth > 0 && srcVid.videoHeight > 0;
+      const sw = srcVid.videoWidth || src.width || 1920, sh = srcVid.videoHeight || src.height || 1080;
+      if (L.bg === "blur_dark") { c2d.fillStyle = "rgba(0,0,0,0.48)"; c2d.fillRect(0, 0, ocw, och); }
+      else if (L.bg !== "blur") { c2d.fillStyle = L.bg === "black" ? "#000" : L.color; c2d.fillRect(0, 0, ocw, och); }
       c2d.save();
-      if (L.motion !== "none") {
-        const p = len() ? Math.min(1, t / len()) : 0, z = 1 + 0.12 * (L.motion === "zoom_in" ? p : 1 - p);
-        c2d.setTransform(z, 0, 0, z, (ocw * (1 - z)) / 2, (och * (1 - z)) / 2);
-      }
+      applyLayoutMotion(c2d, L.motion, t, len(), ocw, och);
       const border = Math.round(L.border * W / 1080), radius = Math.round(L.radius * W / 1080);
       for (let i = 0; i < L.panes.length; i++) {
         const p = L.panes[i], circle = p.shape === "circle";
         const ps = p.track && p.track.keys.length ? trackAt(p.track.keys, t) : p.src;
         let dw = even(W * p.dst.w), dh = even(H * p.dst.h), dx = Math.floor(W * p.dst.x / 2) * 2, dy = Math.floor(H * p.dst.y / 2) * 2;
         if (circle) { const side = Math.min(dw, dh); dx += Math.floor((dw - side) / 4) * 2; dy += Math.floor((dh - side) / 4) * 2; dw = dh = side; }
+        const rw = even(ps.w * sw), rh = even(ps.h * sh);
+        if (p.fit === "contain" && !circle) {
+          const fit = Math.min(dw / rw, dh / rh), fw = even(rw * fit), fh = even(rh * fit);
+          dx += Math.floor((dw - fw) / 2);
+          dy += Math.floor((dh - fh) / 2);
+          dw = fw; dh = fh;
+        }
         const r = Math.min(Number.isFinite(p.radius) ? Math.round(p.radius * W / 1080) : radius, dw / 2, dh / 2);
         if (border) { layPath(c2d, circle, (dx - border) * k * dpr, (dy - border) * k * dpr, (dw + 2 * border) * k * dpr, (dh + 2 * border) * k * dpr, r ? (r + border) * k * dpr : 0); c2d.fillStyle = L.border_color; c2d.fill(); }
         c2d.save();
         layPath(c2d, circle, dx * k * dpr, dy * k * dpr, dw * k * dpr, dh * k * dpr, r * k * dpr);
         c2d.clip();
         if (live) {
-          const rw = ps.w * sw, rh = ps.h * sh;
-          if (p.fit === "contain") { const sc = Math.min(dw / rw, dh / rh), w = rw * sc, h = rh * sc; c2d.fillStyle = "#000"; c2d.fillRect(dx * k * dpr, dy * k * dpr, dw * k * dpr, dh * k * dpr); c2d.drawImage(srcVid, ps.x * sw, ps.y * sh, rw, rh, (dx + (dw - w) / 2) * k * dpr, (dy + (dh - h) / 2) * k * dpr, w * k * dpr, h * k * dpr); }
+          if (p.fit === "contain" && !circle) { c2d.drawImage(srcVid, ps.x * sw, ps.y * sh, ps.w * sw, ps.h * sh, dx * k * dpr, dy * k * dpr, dw * k * dpr, dh * k * dpr); }
           else { const sc = Math.max(dw / rw, dh / rh), vw = dw / sc, vh = dh / sc; c2d.drawImage(srcVid, ps.x * sw + (rw - vw) / 2, ps.y * sh + (rh - vh) / 2, vw, vh, dx * k * dpr, dy * k * dpr, dw * k * dpr, dh * k * dpr); }
         } else { c2d.fillStyle = "#16161a"; c2d.fill(); }
         c2d.restore();
@@ -1348,6 +1391,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       panelGeo = [];
       if (hasVfc) stopVfc();
       for (const c of [els.spa, els.spb]) c.width = c.height = 0;
+      syncSplitOverlay();
       return;
     }
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -1359,6 +1403,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       const cw = Math.max(1, Math.round(frameW * dpr)), ch = Math.max(1, Math.round(frameH * p.h * dpr));
       if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
     }
+    syncSplitOverlay();
   };
   const placeVideo = (t) => {
     const mode = effectiveMode();
@@ -1374,7 +1419,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
         video.style.width = video.style.height = video.style.transform = video.style.clipPath = "";
         vidA.style.visibility = vidB.style.visibility = "hidden";
         placeLayout(true);
-        useBg(bgMode === "blur");
+        useBg(bgMode === "blur" || bgMode === "blur_dark");
       }
       if (!hasVfc || video.paused) drawLayout(t);
       else if (!vfc) vfc = video.requestVideoFrameCallback(vfcLoop);
@@ -1406,6 +1451,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       video.style.height = f.vh + "px";
       video.style.transform = "translate(" + f.left + "px, " + f.top + "px)";
       video.style.clipPath = "inset(" + f.ct + "px " + (f.vw - f.cl - f.fw) + "px " + (f.vh - f.ct - f.fh) + "px " + f.cl + "px)";
+      syncFreeOverlay();
       return;
     }
     if (mode === "transform") {
@@ -4229,12 +4275,63 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     els.mute.setAttribute("aria-pressed", String(muted));
     els.mute.textContent = muted ? "Bunyikan" : "Bisukan";
   });
-  // Fullscreen on the preview screen; Esc exit is native. The screen ResizeObserver re-lays the frame and overlays.
-  const toggleFs = () => {
+  // Fullscreen on the preview screen; supports Edit vs Output fullscreen choice.
+  const closeFsPop = () => {
+    if (!els.fspop || els.fspop.hidden) return;
+    els.fspop.hidden = true;
+    els.fs?.setAttribute("aria-expanded", "false");
+  };
+  const setFsView = (mode, redraw = true) => {
+    fsView = mode === "output" ? "output" : "edit";
+    store.set("clipx.fsView", fsView);
+    els.screen.dataset.fsView = fsView;
+    els.fsmode?.querySelectorAll("[data-fsv]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.fsv === fsView)));
+    els.fspop?.querySelectorAll("[data-fs-pick]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.fsPick === fsView)));
+    if (!redraw) return;
+    layout();
+    shownEvent = -2;
+    paint();
+    placeMark();
+    drawHook(true);
+    requestAnimationFrame(() => { if (ctx.alive) { layout(); paint(); } });
+  };
+  setFsView(fsView, false);
+  const toggleFs = (pickedMode) => {
+    if (pickedMode === "edit" || pickedMode === "output") {
+      setFsView(pickedMode);
+      closeFsPop();
+      if (!document.fullscreenElement && els.screen.requestFullscreen) {
+        els.screen.requestFullscreen().catch((error) => say(els.msg, false, "Layar penuh tidak tersedia: " + error.message));
+      }
+      return;
+    }
+    closeFsPop();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     else if (els.screen.requestFullscreen) els.screen.requestFullscreen().catch((error) => say(els.msg, false, "Layar penuh tidak tersedia: " + error.message));
   };
-  ctx.on(els.fs, "click", toggleFs);
+  ctx.on(els.fs, "click", (event) => {
+    event.stopPropagation();
+    if (document.fullscreenElement) { toggleFs(); return; }
+    if (!els.fspop) { toggleFs(); return; }
+    const open = els.fspop.hidden;
+    els.fspop.hidden = !open;
+    els.fs.setAttribute("aria-expanded", String(open));
+  });
+  if (els.fspop) {
+    ctx.on(els.fspop, "click", (event) => {
+      const btn = event.target.closest("[data-fs-pick]");
+      if (btn) toggleFs(btn.dataset.fsPick);
+    });
+    ctx.on(document, "pointerdown", (event) => {
+      if (!els.fspop.hidden && !event.target.closest("[data-el=fswrap]")) closeFsPop();
+    });
+  }
+  if (els.fsmode) {
+    ctx.on(els.fsmode, "click", (event) => {
+      const btn = event.target.closest("[data-fsv]");
+      if (btn) { setFsView(btn.dataset.fsv); fsWake(); }
+    });
+  }
   for (const [node, action, label] of [[els.fs, "fullscreen", "Layar penuh"], [els.fsexit, "fullscreen", "Keluar layar penuh"],
     [els.play, "play", "Putar / jeda"], [els.fsplay, "play", "Putar / jeda"], [els.tsplit, "split", "Belah di posisi putar"],
     [els.tcut, "delete", "Hapus bagian terpilih"], [els.tpstart, "seek_start", "Ke awal"], [els.tpend, "seek_end", "Ke akhir"],
@@ -4249,14 +4346,16 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   const fsWake = () => {
     clearTimeout(fsTimer);
     els.screen.classList.remove("idle");
-    if (fsOn && !video.paused) fsTimer = setTimeout(() => { if (!video.paused && !els.fsbar.matches(":hover, :focus-within")) els.screen.classList.add("idle"); }, 2500);
+    if (fsOn && !video.paused) fsTimer = setTimeout(() => {
+      if (!video.paused && !els.fsbar.matches(":hover, :focus-within") && !els.canvasBar?.matches(":hover, :focus-within") && !cbDrag) els.screen.classList.add("idle");
+    }, 2500);
   };
   ctx.defer(() => clearTimeout(fsTimer));
   ctx.on(els.screen, "pointermove", fsWake);
   ctx.on(els.fsplay, "click", toggle);
   ctx.on(els.fsback, "click", () => { stopAt = null; seekTo(outToSrc(clip.cuts, Math.max(0, ovNow() - 5), clip.start) - clip.start); });
   ctx.on(els.fsfwd, "click", () => { stopAt = null; seekTo(outToSrc(clip.cuts, Math.min(outLen(), ovNow() + 5), clip.start) - clip.start); });
-  ctx.on(els.fsexit, "click", toggleFs);
+  ctx.on(els.fsexit, "click", () => toggleFs());
   ctx.on(els.fsseek, "input", () => { fsSeeking = true; stopAt = null; seekTo(outToSrc(clip.cuts, Number(els.fsseek.value), clip.start) - clip.start); });
   ctx.on(els.fsseek, "change", () => { fsSeeking = false; });
   ctx.on(document, "fullscreenchange", () => {
@@ -4265,6 +4364,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     fsWake();
     layout();
     paint();
+    requestAnimationFrame(() => { if (ctx.alive) { layout(); paint(); } });
     els.fs.innerHTML = icon(on ? "fullscreen-exit" : "fullscreen");
     els.fs.setAttribute("aria-label", on ? "Keluar layar penuh" : "Layar penuh");
     els.fs.title = (on ? "Keluar layar penuh" : "Layar penuh") + " (" + shortcutText("fullscreen") + (on ? " atau Esc" : "") + ")";
@@ -4274,7 +4374,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     if (event.defaultPrevented || event.isComposing) return;
     if (event.target.closest("input, textarea, select, [contenteditable], dialog")) return;
     if (matches(event, "undo") || matches(event, "redo")) { event.preventDefault(); if (matches(event, "redo")) redo(); else undo(); return; }
-    if (event.key === "Escape") { audioKey = -1; drawAudioKeys(); if (tlSeg >= 0 || tlAud >= 0) tlSelect(); if (tlSel.size) setSel([]); if (selSeg || selCut >= 0) { selSeg = null; selCut = -1; drawCuts(); } if (ovSel) ovSelect(""); clearPick(); return; }
+    if (event.key === "Escape") { if (els.fspop && !els.fspop.hidden) { closeFsPop(); return; } audioKey = -1; drawAudioKeys(); if (tlSeg >= 0 || tlAud >= 0) tlSelect(); if (tlSel.size) setSel([]); if (selSeg || selCut >= 0) { selSeg = null; selCut = -1; drawCuts(); } if (ovSel) ovSelect(""); clearPick(); return; }
     if (matches(event, "split")) { event.preventDefault(); doSplit(); return; }
     if (matches(event, "delete") && audioKey >= 0) { event.preventDefault(); deleteAudioKey(); return; }
     if (matches(event, "delete") && !tlSel.size && clip.timeline && (tlSeg >= 0 || tlAud >= 0)) { event.preventDefault(); tlDelete(); return; }
@@ -5312,6 +5412,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     els.czoomv.textContent = Math.round(clip.crop.zoom * 100) + "%";
     els.cy.value = clip.crop.y;
     els.cyv.textContent = Math.round(clip.crop.y * 100) + "%";
+    drawCanvasBar();
   };
   const drawCropHint = () => {
     els.layoutTemplates.querySelectorAll("[data-template]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.template === clip.crop.template)));
@@ -5335,61 +5436,71 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       els.frame.classList.remove("drag");
       els.frame.tabIndex = -1;
       els.frame.setAttribute("aria-label", "Pratinjau");
+      syncSplitOverlay(); syncFreeOverlay();
       fillTf();
       drawTimeline();
+      drawCanvasBar();
       return;
     }
     if (isLay) {
-      els.crophint.textContent = "Pilih bingkai, lalu seret area berhuruf di sumber untuk mengatur isi tiap panel.";
+      els.crophint.textContent = "Seret kotak langsung di pratinjau Edit, gunakan toolbar di bawah untuk geser isi video, atau atur area sumber.";
       els.frame.classList.remove("drag");
       els.frame.tabIndex = -1;
       els.frame.setAttribute("aria-label", "Pratinjau");
+      syncSplitOverlay(); syncFreeOverlay();
       drawLayUi();
       drawTimeline();
+      drawCanvasBar();
       return;
     }
     if (isFree) {
-      els.crophint.textContent = "Seret area atau pegangannya di sumber. Latar buram mengisi bagian luar area pada " + fmt + ".";
+      els.crophint.textContent = "Seret & ubah ukuran area langsung di pratinjau Edit atau panel kanan. Latar buram mengisi bagian luar pada " + fmt + ".";
       els.frame.classList.remove("drag");
       els.frame.tabIndex = -1;
       els.frame.setAttribute("aria-label", "Pratinjau");
+      syncSplitOverlay(); syncFreeOverlay();
       drawFreeUi();
       drawTimeline();
+      drawCanvasBar();
       return;
     }
     if (isSplit) {
       els.crophint.textContent = effectiveMode() === "split"
-        ? "Panel A di atas, B di bawah. Seret area pada sumber untuk memilih isi panel."
+        ? "Seret video di pratinjau Edit untuk menggeser isi panel A/B, atau seret garis tengah untuk ubah rasio."
         : "Panel terbagi butuh format tinggi. " + fmt + " memakai latar buram.";
       els.frame.classList.remove("drag");
       els.frame.tabIndex = -1;
       els.frame.setAttribute("aria-label", "Pratinjau");
+      syncFreeOverlay();
       drawSplitUi();
       drawTimeline();
+      drawCanvasBar();
       return;
     }
+    syncSplitOverlay(); syncFreeOverlay();
     const g = geom(currentCrop().scale);
     const room = g.SW - g.W > 1;
     const vroom = g.SH - g.H > 1;
     const hints = {
-      blur: "Bingkai pas di atas latar buram. Posisi dan zoom mengikuti titik gerak.",
-      center: "Gambar memenuhi bingkai. Posisi dan zoom mengikuti titik gerak.",
-      face: clip.crop.keyframes.length ? "Mengikuti titik pelacakan." : "Wajah dilacak saat ekspor. Jalankan Lacak wajah untuk meninjau dan mengatur.",
-      manual: "Seret area sumber atau tarik sudutnya. Gambar mengikuti titik gerak secara linear.",
+      blur: "Seret atau gulir mouse di pratinjau untuk memindah & zoom. Latar buram mengisi sisa bingkai.",
+      center: "Gambar memenuhi bingkai. Seret atau gulir di pratinjau untuk atur posisi & zoom.",
+      face: clip.crop.keyframes.length ? "Mengikuti titik pelacakan. Seret di pratinjau untuk menyesuaikan." : "Wajah dilacak saat ekspor. Jalankan Lacak wajah atau seret langsung di pratinjau.",
+      manual: "Seret langsung di pratinjau atau kotak sumber. Gulir mouse untuk zoom.",
     };
     els.crophint.textContent = clip.crop.mode !== "blur" && !room && !vroom
-      ? "Sumber memenuhi " + fmt + ". Perbesar untuk memberi ruang gerak."
+      ? "Sumber memenuhi " + fmt + ". Perbesar (atau gulir mouse di pratinjau) untuk ruang gerak."
       : hints[clip.crop.mode];
     els.cx.disabled = clip.crop.mode === "blur" ? false : !room;
     els.kfadd.disabled = false;
     els.cy.disabled = clip.crop.mode === "blur" ? false : !vroom;
     els.czoom.disabled = false;
-    const canMove = (room || vroom) && clip.crop.mode !== "blur";
+    const canMove = clip.crop.mode === "blur" || room || vroom;
     els.frame.classList.toggle("drag", canMove);
     els.frame.tabIndex = canMove ? 0 : -1;
     els.frame.setAttribute("aria-label", canMove ? "Area gambar. Gunakan panah untuk memindah." : "Pratinjau");
     fillCrop();
     drawTimeline();
+    drawCanvasBar();
   };
   // Transform crop: scale/move the whole video inside the output frame. Box math = transformBox (mirrors reframe.transform_box).
   const tfPanel = el("div", { class: "stack", hidden: true });
@@ -5402,6 +5513,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     const t = clip.crop.transform;
     if (document.activeElement !== tfScale) tfScale.value = t.scale;
     tfBg.querySelectorAll("[data-bg]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.bg === t.bg)));
+    drawCanvasBar();
   };
   const setTf = (change, persist = true) => {
     clip.crop = { ...clip.crop, transform: transformOf({ ...clip.crop.transform, ...change }) };
@@ -5548,6 +5660,8 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     els.spratiov.textContent = "Atas " + Math.round(sp.ratio * 100) + "% · Bawah " + Math.round((1 - sp.ratio) * 100) + "%";
     els.spswap.setAttribute("aria-pressed", String(sp.swap));
     drawPick();
+    syncSplitOverlay();
+    drawCanvasBar();
   };
   const setSplit = (change) => {
     clip.crop = { ...clip.crop, split: { ...clip.crop.split, ...change } };
@@ -5669,6 +5783,8 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     }
     els.flock.checked = freeAspect > 0;
     drawPick();
+    syncFreeOverlay();
+    drawCanvasBar();
   };
   const setFree = (rect, persist = true) => {
     clip.crop = { ...clip.crop, rect };
@@ -5768,8 +5884,17 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     els.ltpl.lastChild.firstChild.style.aspectRatio = W + " / " + H;
   };
   let tplFmt = "";
+  const trackCtl = new Map();
+  const syncPaneOrderBtns = () => {
+    const L = clip.crop.layout, busy = trackCtl.size > 0;
+    const multi = L && L.panes && L.panes.length > 1;
+    if (els.lpanedown) { els.lpanedown.hidden = !multi; els.lpanedown.disabled = busy || !multi || activePane <= 0; }
+    if (els.lpaneup) { els.lpaneup.hidden = !multi; els.lpaneup.disabled = busy || !multi || activePane >= L.panes.length - 1; }
+  };
   const drawLayUi = () => {
     const L = clip.crop.layout;
+    if (activePane >= L.panes.length) activePane = Math.max(0, L.panes.length - 1);
+    if (els.laddpane) els.laddpane.disabled = L.panes.length >= 4;
     if (tplFmt !== fmt) { tplFmt = fmt; drawTpl(); }
     else {
       els.ltpl.querySelectorAll("[data-t]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.t === L.template)));
@@ -5805,6 +5930,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     drawDst();
     drawTrackUi();
     drawPick();
+    drawCanvasBar();
   };
   ctx.on(els.lratio, "input", () => {
     const divs = stackDividers(clip.crop.layout.panes);
@@ -5924,9 +6050,42 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       node.style.width = b.w * 100 + "%";
       node.style.height = b.h * 100 + "%";
       node.classList.toggle("round", p.shape === "circle");
+      node.classList.toggle("picked", i === activePane);
     });
+    syncPaneOrderBtns();
   };
   const setPaneDst = (i, dst, persist) => setLay({ template: "custom", panes: clip.crop.layout.panes.map((p, k) => k === i ? { ...p, dst } : p) }, persist);
+  const addLayoutPane = () => {
+    const L = clip.crop.layout;
+    if (L.panes.length >= 4) return;
+    const idx = L.panes.length, off = (idx % 3) * 0.06;
+    const nextPane = { src: lclamp({ x: 0.25, y: 0.25, w: 0.5, h: 0.5 }), dst: lclamp({ x: 0.25 + off, y: 0.25 + off, w: 0.4, h: 0.35 }), shape: "rect", label: "ABCD"[idx] };
+    activePane = idx;
+    els.ldst.classList.remove("nosel");
+    setLay({ template: "custom", panes: [...L.panes, nextPane] });
+  };
+  const removeLayoutPane = (idx) => {
+    const L = clip.crop.layout;
+    if (L.panes.length <= 1) return;
+    const nextPanes = L.panes.filter((_, k) => k !== idx).map((p, k) => ({ ...p, label: "ABCD"[k] }));
+    activePane = Math.max(0, Math.min(idx, nextPanes.length - 1));
+    setLay({ template: "custom", panes: nextPanes });
+  };
+  const moveLayoutPane = (idx, dir) => {
+    const L = clip.crop.layout;
+    const target = idx + dir;
+    if (trackCtl.size > 0 || target < 0 || target >= L.panes.length) return;
+    const nextPanes = [...L.panes];
+    [nextPanes[idx], nextPanes[target]] = [nextPanes[target], nextPanes[idx]];
+    const labeled = nextPanes.map((p, k) => ({ ...p, label: "ABCD"[k] }));
+    activePane = target;
+    els.ldst.classList.remove("nosel");
+    setLay({ template: "custom", panes: labeled });
+  };
+  if (els.laddpane) ctx.on(els.laddpane, "click", addLayoutPane);
+  if (els.lpanedown) ctx.on(els.lpanedown, "click", () => moveLayoutPane(activePane, -1));
+  if (els.lpaneup) ctx.on(els.lpaneup, "click", () => moveLayoutPane(activePane, 1));
+  if (els.layoutCustomize) ctx.on(els.layoutCustomize, "click", () => $("#tb-crop", r)?.click());
   const drawDividers = () => {};
   let dDrag = null;
   ctx.on(els.ldst, "pointerdown", (event) => {
@@ -5935,11 +6094,15 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     event.preventDefault();
     event.stopPropagation();
     if (!video.paused) video.pause();
+    const i = Number(node.dataset.d), p = clip.crop.layout.panes[i];
+    if (i !== activePane) { activePane = i; drawDst(); drawCanvasBar(); }
+    els.ldst.classList.remove("nosel");
     node.focus({ preventScroll: true });
     node.setPointerCapture(event.pointerId);
-    const i = Number(node.dataset.d), p = clip.crop.layout.panes[i];
-    dDrag = { id: event.pointerId, node, i, dir: event.target.dataset.fh || "", cx: event.clientX, cy: event.clientY, bw: frameW, bh: frameH,
-      start: shownDst(p), k: p.shape === "circle" ? outWH[1] / outWH[0] : 0, moved: false };
+    const dir = event.target.dataset.fh || "";
+    const panMode = paneDragTarget === "src" || (!dir && event.altKey);
+    dDrag = { id: event.pointerId, node, i, dir, panMode, cx: event.clientX, cy: event.clientY, bw: frameW, bh: frameH,
+      start: panMode ? { ...p.src } : shownDst(p), k: (!panMode && p.shape === "circle") ? outWH[1] / outWH[0] : 0, moved: false };
     frameGrid.show(true);
   });
   rafMove(ctx, els.ldst, (event) => {
@@ -5947,6 +6110,14 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     if (!d || event.pointerId !== d.id) return;
     const dx = (event.clientX - d.cx) / d.bw, dy = (event.clientY - d.cy) / d.bh, s = d.start;
     if (!d.moved && Math.abs(dx * d.bw) < 2 && Math.abs(dy * d.bh) < 2) return;
+    if (d.panMode) {
+      d.moved = true;
+      const next = d.dir
+        ? boxResize(s, d.dir, dx * s.w, dy * s.h, 0, d.bw, d.bh, true, frameGrid, lclamp)
+        : lclamp({ ...s, x: s.x - dx * s.w, y: s.y - dy * s.h });
+      if (next) setPaneSrc(d.i, next, false);
+      return;
+    }
     const rect = d.dir
       ? boxResize(s, d.dir, dx, dy, d.k, d.bw, d.bh, event.altKey, frameGrid, lclamp)
       : snapRect(lclamp({ ...s, x: s.x + dx, y: s.y + dy }), "move", d.bw, d.bh, event.altKey, frameGrid);
@@ -5963,6 +6134,298 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     if (d.moved) saveCrop();
   };
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) ctx.on(els.ldst, type, endDDrag);
+
+  // Split preview direct editing (drag Panel A/B to pan video, drag middle bar for ratio)
+  const spHitA = el("div", { class: "split-hit", "data-sp": "a", tabIndex: 0 }, el("span", { text: "A · Geser isi" }));
+  const spHitB = el("div", { class: "split-hit", "data-sp": "b", tabIndex: 0 }, el("span", { text: "B · Geser isi" }));
+  const spDivBar = el("div", { class: "split-div", "data-sp": "div", tabIndex: 0, "aria-label": "Geser batas rasio panel" }, el("i", { "aria-hidden": "true" }));
+  els.spdst.append(spHitA, spHitB, spDivBar);
+  syncSplitOverlay = () => {
+    const live = splitLive() && panelGeo.length === 2;
+    els.spdst.hidden = !live;
+    if (!live) return;
+    const sp = clip.crop.split;
+    for (const p of panelGeo) {
+      const node = p.key === "a" ? spHitA : spHitB;
+      node.style.top = p.top * 100 + "%";
+      node.style.height = p.h * 100 + "%";
+    }
+    spDivBar.style.top = (sp.swap ? 1 - sp.ratio : sp.ratio) * 100 + "%";
+  };
+  let spBoxDrag = null;
+  ctx.on(els.spdst, "pointerdown", (event) => {
+    const node = event.target.closest("[data-sp]");
+    if (!node || event.button !== 0 || !frameH || !splitLive()) return;
+    event.preventDefault(); event.stopPropagation();
+    if (!video.paused) video.pause();
+    node.focus({ preventScroll: true });
+    node.setPointerCapture(event.pointerId);
+    const kind = node.dataset.sp;
+    if (kind === "div") spDivBar.classList.add("dragging");
+    spBoxDrag = { id: event.pointerId, node, kind, cx: event.clientX, cy: event.clientY, start: kind === "div" ? clip.crop.split.ratio : { ...clip.crop.split[kind] }, moved: false };
+    frameGrid.show(true);
+  });
+  rafMove(ctx, els.spdst, (event) => {
+    const d = spBoxDrag;
+    if (!d || event.pointerId !== d.id) return;
+    if (d.kind === "div") {
+      const fr = els.frame.getBoundingClientRect();
+      let pos = (event.clientY - fr.top) / Math.max(1, fr.height);
+      let ratio = clip.crop.split.swap ? 1 - pos : pos;
+      ratio = Math.max(0.2, Math.min(0.8, ratio));
+      if (!event.altKey && Math.abs(ratio - 0.5) < 0.015) ratio = 0.5;
+      ratio = r3(ratio);
+      d.moved = true;
+      clip.crop.split = { ...clip.crop.split, ratio };
+      const next = relock();
+      clip.crop = { ...clip.crop, split: { ...clip.crop.split, ...next } };
+      splitDirty = true;
+      drawSplitUi();
+      paint();
+      return;
+    }
+    const dx = (event.clientX - d.cx) / Math.max(1, frameW), dy = (event.clientY - d.cy) / Math.max(1, frameH);
+    if (!d.moved && Math.abs(dx * frameW) < 2 && Math.abs(dy * frameH) < 2) return;
+    d.moved = true;
+    const s = d.start;
+    clip.crop.split = { ...clip.crop.split, [d.kind]: fitRect({ ...s, x: s.x - dx * s.w, y: s.y - dy * s.h }, d.kind, false) };
+    splitDirty = true;
+    drawSplitUi();
+    paint();
+  });
+  const endSpBox = (event) => {
+    const d = spBoxDrag;
+    if (!d || (event.pointerId !== undefined && event.pointerId !== d.id)) return;
+    spBoxDrag = null;
+    spDivBar.classList.remove("dragging");
+    if (d.node.hasPointerCapture(d.id)) d.node.releasePointerCapture(d.id);
+    frameGrid.show(false);
+    if (d.moved) saveCrop();
+  };
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) ctx.on(els.spdst, type, endSpBox);
+
+  // Free crop direct preview editing (move & 8-handle resize right on Edit canvas)
+  const frBox = el("div", { class: "sp-rect free-box", "data-fr": "box", tabIndex: 0 }, el("span", { text: "Area Crop" }), ...fhNodes());
+  els.frdst.append(frBox);
+  syncFreeOverlay = () => {
+    const live = effectiveMode() === "free" && frameW > 0 && frameH > 0;
+    els.frdst.hidden = !live;
+    if (!live) return;
+    const f = freeGeom();
+    Object.assign(frBox.style, { left: (f.left + f.cl) + "px", top: (f.top + f.ct) + "px", width: f.fw + "px", height: f.fh + "px" });
+  };
+  let frBoxDrag = null;
+  ctx.on(els.frdst, "pointerdown", (event) => {
+    if (event.button !== 0 || !event.target.closest("[data-fr]") || effectiveMode() !== "free" || !frameW) return;
+    event.preventDefault(); event.stopPropagation();
+    if (!video.paused) video.pause();
+    frBox.focus({ preventScroll: true });
+    frBox.setPointerCapture(event.pointerId);
+    frBoxDrag = { id: event.pointerId, dir: event.target.dataset.fh || "", cx: event.clientX, cy: event.clientY, start: { ...clip.crop.rect }, f: freeGeom(), moved: false };
+    frameGrid.show(true);
+  });
+  rafMove(ctx, els.frdst, (event) => {
+    const d = frBoxDrag;
+    if (!d || event.pointerId !== d.id) return;
+    const s = d.start, dx = (event.clientX - d.cx) / Math.max(1, d.f.fw) * s.w, dy = (event.clientY - d.cy) / Math.max(1, d.f.fh) * s.h;
+    if (!d.moved && Math.abs(event.clientX - d.cx) < 2 && Math.abs(event.clientY - d.cy) < 2) return;
+    const rect = d.dir
+      ? boxResize(s, d.dir, dx, dy, freeAspect ? fNorm() : 0, Math.max(1, d.f.fw), Math.max(1, d.f.fh), event.altKey, frameGrid, clampFree)
+      : clampFree({ ...s, x: s.x - dx, y: s.y - dy });
+    if (!rect) return;
+    d.moved = true;
+    setFree(rect, false);
+  });
+  const endFrBox = (event) => {
+    const d = frBoxDrag;
+    if (!d || (event.pointerId !== undefined && event.pointerId !== d.id)) return;
+    frBoxDrag = null;
+    if (frBox.hasPointerCapture(d.id)) frBox.releasePointerCapture(d.id);
+    frameGrid.show(false);
+    if (d.moved) saveCrop();
+  };
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) ctx.on(els.frdst, type, endFrBox);
+
+  // Unified contextual canvas toolbar (docked between Edit & Output or draggable floating)
+  const cbTr = (t) => (typeof window.tr === "function" ? window.tr(t) : t);
+  const cbBtn = (text, opts = {}, onClick = null) => {
+    const b = el("button", { type: "button", class: "btn small", text: cbTr(text), ...opts });
+    if (onClick) b.addEventListener("click", onClick);
+    return b;
+  };
+  clampCanvasBar = () => {
+    const bar = els.canvasBar;
+    if (!bar || bar.hidden) return;
+    if (!cbPos) {
+      bar.classList.remove("floating");
+      bar.style.left = ""; bar.style.top = "";
+      return;
+    }
+    bar.classList.add("floating");
+    const sw = els.screen.clientWidth, sh = els.screen.clientHeight;
+    if (!sw || !sh) return;
+    const bw = bar.offsetWidth || 108, bh = bar.offsetHeight || 160;
+    const bottomPad = document.fullscreenElement === els.screen ? 72 : 8;
+    const minX = 8, minY = 8, maxX = Math.max(minX, sw - bw - 8), maxY = Math.max(minY, sh - bh - bottomPad);
+    bar.style.left = Math.round(minX + cbPos.fx * (maxX - minX)) + "px";
+    bar.style.top = Math.round(minY + cbPos.fy * (maxY - minY)) + "px";
+  };
+  const dockCanvasBar = () => {
+    cbPos = null;
+    store.set("clipx.canvasBarFloat", "");
+    clampCanvasBar();
+    layout();
+  };
+  drawCanvasBar = () => {
+    const bar = els.canvasBar;
+    if (!bar) return;
+    const mode = clip.crop.mode, eff = effectiveMode();
+    const dockBtn = el("button", { type: "button", class: "cb-dock", "data-cb-dock": "", title: cbTr("Tempelkan kembali ke tengah"), "aria-label": cbTr("Tempelkan kembali ke tengah"), text: "Dock" });
+    dockBtn.addEventListener("click", (e) => { e.stopPropagation(); dockCanvasBar(); });
+    const grip = el("div", { class: "cb-grip", "data-cb-grip": "", title: cbTr("Geser panel") }, el("span", { class: "cb-dots", "aria-hidden": "true" }), dockBtn);
+    grip.addEventListener("dblclick", (e) => { e.stopPropagation(); if (cbPos) dockCanvasBar(); });
+    const items = [grip];
+    if (mode === "layout") {
+      const L = clip.crop.layout, p = L.panes[activePane] || L.panes[0];
+      items.push(el("div", { class: "cb-row" }, ...L.panes.map((_, i) => cbBtn("ABCD"[i], { "aria-pressed": String(i === activePane) }, () => { activePane = i; els.ldst.classList.remove("nosel"); drawDst(); drawCanvasBar(); }))));
+      items.push(el("span", { class: "cb-sep" }));
+      items.push(cbBtn("Geser Box", { "aria-pressed": String(paneDragTarget === "dst") }, () => { paneDragTarget = "dst"; drawCanvasBar(); }));
+      items.push(cbBtn("Isi Video", { "aria-pressed": String(paneDragTarget === "src") }, () => { paneDragTarget = "src"; drawCanvasBar(); }));
+      if (p) {
+        items.push(el("span", { class: "cb-sep" }));
+        items.push(cbBtn(p.shape === "circle" ? "Bentuk: Bulat" : "Bentuk: Kotak", { "aria-pressed": String(p.shape === "circle") }, () =>
+          setLay({ template: "custom", panes: L.panes.map((x, k) => k === activePane ? { ...x, shape: x.shape === "circle" ? "rect" : "circle" } : x) })));
+        if (p.shape !== "circle") {
+          items.push(cbBtn(p.fit === "contain" ? "Contain" : "Cover", { "aria-pressed": String(p.fit === "contain") }, () =>
+            setLay({ panes: L.panes.map((x, k) => k === activePane ? { ...x, fit: x.fit === "contain" ? "cover" : "contain" } : x) })));
+        }
+      }
+      if (L.panes.length > 1) {
+        items.push(el("span", { class: "cb-sep" }));
+        items.push(el("span", { class: "cb-stat", text: cbTr("Urutan") + " " + (activePane + 1) + "/" + L.panes.length, title: cbTr("Urutan lapisan panel (1 = paling belakang)") }));
+        items.push(el("div", { class: "cb-row" },
+          cbBtn("↓", { disabled: trackCtl.size > 0 || activePane <= 0, title: cbTr("Pindah panel aktif ke belakang panel lain"), "aria-label": cbTr("Ke belakang") }, () => moveLayoutPane(activePane, -1)),
+          cbBtn("↑", { disabled: trackCtl.size > 0 || activePane >= L.panes.length - 1, title: cbTr("Pindah panel aktif ke depan panel lain"), "aria-label": cbTr("Ke depan") }, () => moveLayoutPane(activePane, 1))));
+      }
+      if (L.panes.length < 4 || L.panes.length > 1) {
+        items.push(el("span", { class: "cb-sep" }));
+        if (L.panes.length < 4) items.push(cbBtn("+ Panel", {}, addLayoutPane));
+        if (L.panes.length > 1) items.push(cbBtn("Hapus", { class: "btn ghost small danger", disabled: trackCtl.size > 0 }, () => removeLayoutPane(activePane)));
+      }
+    } else if (eff === "split") {
+      const sp = clip.crop.split;
+      items.push(el("span", { class: "cb-stat", text: Math.round(sp.ratio * 100) + "/" + Math.round((1 - sp.ratio) * 100) }));
+      items.push(cbBtn("Tukar Atas/Bawah", { "aria-pressed": String(sp.swap) }, () => setSplit({ swap: !clip.crop.split.swap })));
+      items.push(cbBtn("Reset", { class: "btn ghost small" }, () => els.spreset.click()));
+    } else if (eff === "free") {
+      const sel = el("select", { class: "cb-sel", "aria-label": "Rasio" },
+        ...[ ["", "Bebas"], ["9:16", "9:16"], ["1:1", "1:1"], ["4:5", "4:5"], ["16:9", "16:9"] ].map(([v, l]) => el("option", { value: v, text: cbTr(l) })));
+      sel.value = els.fpreset.value || "";
+      sel.addEventListener("change", () => { els.fpreset.value = sel.value; els.fpreset.dispatchEvent(new Event("change")); });
+      items.push(el("span", { class: "cb-stat", text: cbTr("Area Crop") }), sel, cbBtn("Reset", { class: "btn ghost small" }, () => els.freset.click()));
+    } else if (eff === "transform") {
+      const tf = clip.crop.transform;
+      items.push(el("span", { class: "cb-stat", text: Math.round(tf.scale * 100) + "%" }));
+      items.push(el("div", { class: "cb-row" },
+        cbBtn("-", { "aria-label": "Perkecil" }, () => setTf({ scale: Math.max(0.2, Math.round((tf.scale - 0.1) * 100) / 100) })),
+        cbBtn("+", { "aria-label": "Perbesar" }, () => setTf({ scale: Math.min(4, Math.round((tf.scale + 0.1) * 100) / 100) }))));
+      items.push(el("span", { class: "cb-sep" }));
+      items.push(cbBtn(tf.bg === "black" ? "Latar Hitam" : "Latar Buram", {}, () => setTf({ bg: tf.bg === "black" ? "blur" : "black" })));
+      items.push(cbBtn("Reset", { class: "btn ghost small" }, () => tfReset.click()));
+    } else {
+      const st = currentCrop();
+      items.push(el("span", { class: "cb-stat", text: st.scale.toFixed(1) + "x" }));
+      items.push(el("div", { class: "cb-row" },
+        cbBtn("-", { "aria-label": "Perkecil" }, () => { video.pause(); editCropState({ ...st, scale: Math.max(1, Math.round((st.scale - 0.1) * 100) / 100) }); }),
+        cbBtn("+", { "aria-label": "Perbesar" }, () => { video.pause(); editCropState({ ...st, scale: Math.min(4, Math.round((st.scale + 0.1) * 100) / 100) }); })));
+      items.push(el("span", { class: "cb-sep" }));
+      items.push(cbBtn("+ Titik Gerak", {}, () => els.kfadd.click()));
+      items.push(cbBtn("Reset", { class: "btn ghost small" }, () => resetCrop.click()));
+    }
+    const wasHidden = bar.hidden;
+    bar.hidden = items.length <= 1;
+    bar.replaceChildren(...items);
+    clampCanvasBar();
+    if (wasHidden !== bar.hidden) layout();
+  };
+  if (els.canvasBar) {
+    ctx.on(els.canvasBar, "pointerdown", (event) => {
+      if (event.button !== 0 || event.target.closest("button, select, input, a")) return;
+      event.preventDefault(); event.stopPropagation();
+      els.canvasBar.setPointerCapture(event.pointerId);
+      cbDrag = { id: event.pointerId, startX: event.clientX, startY: event.clientY, rect: els.canvasBar.getBoundingClientRect(), scr: els.screen.getBoundingClientRect(), moved: false };
+    });
+    rafMove(ctx, els.canvasBar, (event) => {
+      const d = cbDrag;
+      if (!d || event.pointerId !== d.id) return;
+      const dx = event.clientX - d.startX, dy = event.clientY - d.startY;
+      if (!d.moved && Math.hypot(dx, dy) < 4) return;
+      const wasDocked = !cbPos;
+      d.moved = true;
+      const sw = d.scr.width, sh = d.scr.height, bw = d.rect.width, bh = d.rect.height;
+      const bottomPad = document.fullscreenElement === els.screen ? 72 : 8;
+      const minX = 8, minY = 8, maxX = Math.max(minX, sw - bw - 8), maxY = Math.max(minY, sh - bh - bottomPad);
+      const x = Math.max(minX, Math.min(maxX, d.rect.left - d.scr.left + dx));
+      const y = Math.max(minY, Math.min(maxY, d.rect.top - d.scr.top + dy));
+      cbPos = { fx: maxX > minX ? (x - minX) / (maxX - minX) : 0, fy: maxY > minY ? (y - minY) / (maxY - minY) : 0 };
+      clampCanvasBar();
+      if (wasDocked) layout();
+    });
+    const endCbDrag = (event) => {
+      const d = cbDrag;
+      if (!d || (event.pointerId !== undefined && event.pointerId !== d.id)) return;
+      cbDrag = null;
+      if (els.canvasBar.hasPointerCapture(d.id)) els.canvasBar.releasePointerCapture(d.id);
+      if (d.moved && cbPos) store.set("clipx.canvasBarFloat", JSON.stringify(cbPos));
+    };
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) ctx.on(els.canvasBar, type, endCbDrag);
+  }
+
+  // Smooth mouse-wheel zoom directly on Edit preview across all modes
+  const wheelSave = debouncer(260);
+  ctx.defer(() => wheelSave.cancel());
+  ctx.on(els.frame, "wheel", (event) => {
+    if (!frameW || event.target.closest(".cap, .hook, .wm, [data-ov]")) return;
+    const mode = clip.crop.mode, eff = effectiveMode();
+    event.preventDefault();
+    const factor = event.deltaY > 0 ? 1.07 : 1 / 1.07;
+    if (mode === "layout") {
+      const box = event.target.closest("[data-d]");
+      const idx = box ? Number(box.dataset.d) : activePane;
+      const pane = clip.crop.layout.panes[idx];
+      if (!pane) return;
+      if (idx !== activePane) { activePane = idx; drawDst(); drawCanvasBar(); }
+      const s = pane.src, cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+      let nw = Math.max(0.08, Math.min(1, s.w * factor)), nh = Math.max(0.08, Math.min(1, s.h * factor));
+      const next = lclamp({ x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh });
+      setPaneSrc(idx, next, false);
+      wheelSave.call("wcrop", () => saveCrop());
+    } else if (eff === "split") {
+      const hit = event.target.closest("[data-sp]");
+      const key = hit && (hit.dataset.sp === "a" || hit.dataset.sp === "b") ? hit.dataset.sp : "a";
+      const s = clip.crop.split[key], cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+      const locked = els.splock.checked;
+      let nw = Math.max(0.08, Math.min(1, s.w * factor)), nh = locked ? nw / normAspect(key) : Math.max(0.08, Math.min(1, s.h * factor));
+      const next = fitRect({ x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh }, key, locked);
+      clip.crop.split = { ...clip.crop.split, [key]: next };
+      splitDirty = true; drawSplitUi(); paint();
+      wheelSave.call("wcrop", () => saveCrop());
+    } else if (eff === "free") {
+      const s = clip.crop.rect, cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+      let nw = Math.max(0.08, Math.min(1, s.w * factor)), nh = freeAspect ? nw / fNorm() : Math.max(0.08, Math.min(1, s.h * factor));
+      const next = freeAspect ? shapeFree({ x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh }, fNorm()) : clampFree({ x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh });
+      setFree(next, false);
+      wheelSave.call("wcrop", () => saveCrop());
+    } else if (eff === "transform") {
+      const z = Math.max(0.2, Math.min(4, Math.round(clip.crop.transform.scale / factor * 100) / 100));
+      setTf({ scale: z }, false); fillTf();
+      wheelSave.call("wcrop", () => saveCrop());
+    } else {
+      const st = currentCrop(), z = Math.max(1, Math.min(4, Math.round(st.scale / factor * 100) / 100));
+      editCropState({ ...st, scale: z }, false);
+      wheelSave.call("wcrop", () => { saveCrop("clip:crop:rectangle"); drawCropHint(); });
+    }
+  }, { passive: false });
   ctx.on(els.ldst, "keydown", (event) => {
     const node = event.target.closest("[data-d]");
     const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
@@ -5981,7 +6444,6 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   });
 
   // Face track per pane: POST track-face with the pane's src box (sync, may 429/504). Cancel aborts the request.
-  const trackCtl = new Map();
   let trackSig = "";
   const drawTrackUi = () => {
     const L = clip.crop.layout;
@@ -6161,7 +6623,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     if (document.activeElement && document.activeElement.closest(".lay-dst, .sp-pick")) document.activeElement.blur();
   };
   ctx.on(r, "focusin", (event) => { const box = event.target.closest(".sp-rect"); if (box) box.parentNode.classList.remove("nosel"); });
-  const missPick = (event) => { if (event.button === 0 && !event.shiftKey && !event.target.closest(".sp-rect, .cap, .hook, .wm, .wm-box, .fs-bar, .tf-box, [data-ov]") && !(event.target === video && effectiveMode() === "transform")) clearPick(); };
+  const missPick = (event) => { if (event.button === 0 && !event.shiftKey && !event.target.closest(".sp-rect, .cap, .hook, .wm, .wm-box, .fs-bar, .tf-box, .canvas-bar, .split-hit, .split-div, .free-box, [data-ov]") && !(event.target === video && effectiveMode() === "transform")) clearPick(); };
   for (const node of [els.screen, els.spick, els.fpick, els.lpick]) ctx.on(node, "pointerdown", missPick);
   ctx.on(els.frame, "pointerdown", (event) => {
     if (event.button !== 0) return;
@@ -6234,6 +6696,14 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     }
     if (!dragging.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
     dragging.moved = true;
+    if (clip.crop.mode === "blur") {
+      const [W, H] = outSize(fmt), sw = src.width || 1920, sh = src.height || 1080, base = Math.min(W / sw, H / sh) * dragging.scale;
+      const w = Math.ceil(sw * base / 2) * 2 / W, h = Math.ceil(sh * base / 2) * 2 / H;
+      const nx = Math.abs(1 - w) > 0.001 ? dragging.x + (dx / frameW) / (1 - w) : 0.5;
+      const ny = Math.abs(1 - h) > 0.001 ? dragging.y + (dy / frameH) / (1 - h) : 0.5;
+      editCropState({ x: nx, y: ny, scale: dragging.scale }, false);
+      return;
+    }
     const g = geom(dragging.scale);
     editCropState({ x: dragging.x - dx / (g.SW * g.k), y: g.SH > g.H ? dragging.y - dy / ((g.SH - g.H) * g.k) : .5, scale: dragging.scale }, false);
   });
@@ -6488,6 +6958,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       clip.caption_anchor = next.caption_anchor || data.caption_anchor;
       clip.crop = { mode: "blur", zoom: 1, y: .5, keyframes: [], ...clip.crop };
       clip.crop.split = splitOf(clip.crop.split); clip.crop.rect = rectOf(clip.crop.rect); clip.crop.transform = transformOf(clip.crop.transform); clip.crop.layout = layoutOf(clip.crop.layout);
+      activePane = 0; paneDragTarget = "dst"; els.ldst.classList.remove("nosel");
       cropRevision++; record("clip:crop:template"); applySelected.disabled = false;
       drawCropHint(); layout(); shownEvent = -2; paint(); drawAnchor();
       say(els.layoutmsg, true, "Layout diterapkan ke klip ini.");
