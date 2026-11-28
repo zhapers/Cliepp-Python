@@ -18,17 +18,43 @@ function zoneStyle(zone) {
   const n = (v) => Math.max(0, Math.min(1, Number(v) || 0));
   return "left:" + n(zone.x) * 100 + "%;top:" + n(zone.y) * 100 + "%;width:" + Math.min(n(zone.w), 1 - n(zone.x)) * 100 + "%;height:" + Math.min(n(zone.h), 1 - n(zone.y)) * 100 + "%";
 }
+const LAYOUT_CATS = [
+  ["all", "Semua"],
+  ["gaming", "Gaming"],
+  ["podcast", "Podcast"],
+  ["kpop_music", "K-Pop & Musik"],
+  ["motion", "Motion"],
+  ["general", "Umum"],
+];
 function templateTiles(box, templates, active, choose) {
-  box.replaceChildren(...templates.map((item) => {
+  const hasCats = templates.filter((t) => t.id !== "" && t.category).length > 6;
+  const activeCat = box._cat || "all";
+  const nodes = [];
+  if (hasCats) {
+    const bar = el("div", { class: "layout-cats", role: "tablist", "aria-label": "Kategori tata letak" });
+    for (const [id, label] of LAYOUT_CATS) {
+      if (id !== "all" && !templates.some((t) => t.category === id)) continue;
+      const btn = el("button", { type: "button", class: "chip", text: label, "aria-pressed": String(id === activeCat) });
+      btn.addEventListener("click", () => { box._cat = id; templateTiles(box, templates, active, choose); });
+      bar.append(btn);
+    }
+    nodes.push(bar);
+  }
+  const filtered = hasCats && activeCat !== "all"
+    ? templates.filter((t) => t.id === "" || t.category === activeCat)
+    : templates;
+  for (const item of filtered) {
     const label = item.id === ""
       ? el("span", { class: "layout-auto-text" }, el("b", { text: item.name }), el("span", { class: "hint", text: item.description }))
       : el("span", { text: item.name });
     const button = el("button", { type: "button", class: "layout-tile", "data-template": item.id, "aria-pressed": String(item.id === active), title: item.description },
-      el("span", { class: "layout-mini", "aria-hidden": "true" }, ...(item.preview?.zones || []).map((zone) => el("i", { class: "zone zone-" + zone.role.replace(/[^a-z0-9_-]/gi, ""), style: zoneStyle(zone) }))),
+      el("span", { class: "layout-mini", "aria-hidden": "true" }, ...(item.preview?.zones || []).map((zone) =>
+        el("i", { class: "zone zone-" + zone.role.replace(/[^a-z0-9_-]/gi, "") + (zone.shape === "circle" ? " round" : ""), style: zoneStyle(zone) }))),
       label);
     button.addEventListener("click", () => choose(item.id));
-    return button;
-  }));
+    nodes.push(button);
+  }
+  box.replaceChildren(...nodes);
 }
 const templateError = (error) => error.status === 400 ? "Template tidak tersedia. Muat ulang lalu pilih lagi." : error.status === 409 ? "Project sedang bekerja atau susunan gambar berubah. Tunggu, lalu coba lagi." : error.message;
 // ponytail: pending choices last until page reload; persist by job ID if restart recovery is needed.
