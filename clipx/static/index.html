@@ -1038,11 +1038,11 @@
             <span class="badge" data-el="updBadge">v0.1.0</span>
           </div>
           <p class="msg" data-el="updStatus" role="status" aria-live="polite"></p>
-          <pre class="hint upd-notes" data-el="updNotes" hidden></pre>
+          <div class="upd-notes" data-el="updNotes" hidden></div>
           <div class="bar">
             <button class="btn" type="button" data-el="updCheck">Periksa pembaruan</button>
             <button class="btn primary" type="button" data-el="updInstall" hidden>Unduh &amp; Pasang</button>
-            <button class="btn primary" type="button" data-el="updApply" hidden>Restart &amp; Terapkan</button>
+            <button class="btn primary" type="button" data-el="updApply" hidden>Restart Aplikasi</button>
           </div>
           <label class="gpu-row" for="upd-auto">
             <span class="gpu-txt"><span class="gpu-val">Auto-update otomatis</span><span class="hint">Otomatis unduh rilis terbaru saat notifikasi pembaruan ditemukan.</span></span>
@@ -1063,6 +1063,35 @@
     </div>
     </div>
   </div>
+  </dialog>
+</template>
+
+<template id="t-updater">
+  <dialog class="xd upd-dlg" aria-labelledby="upd-dlg-title">
+    <div class="xd-in">
+      <header class="xd-head">
+        <h2 id="upd-dlg-title" data-el="title">Pembaruan Tersedia</h2>
+        <span class="badge wh-now" data-el="verBadge">v0.1.2</span>
+        <span class="grow"></span>
+        <button class="ibtn" type="button" data-el="close" aria-label="Tutup"><svg class="bi" aria-hidden="true"><use href="#bi-x-lg"/></svg></button>
+      </header>
+      <div class="scroll upd-dlg-body stack">
+        <div class="upd-meta">
+          <span data-el="verLine">Memuat detail pembaruan...</span>
+          <span class="badge" data-el="sizeBadge" hidden></span>
+        </div>
+        <div class="upd-notes" data-el="notes" hidden></div>
+        <div class="stack upd-prog-wrap" data-el="progWrap" hidden>
+          <div class="upd-prog-top"><span data-el="progText">Mengunduh...</span><span class="mono" data-el="progPct">0%</span></div>
+          <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" data-el="progBar"><i></i></div>
+        </div>
+        <p class="msg" data-el="msg" role="status" aria-live="polite"></p>
+      </div>
+      <footer class="xd-foot">
+        <button class="btn ghost" type="button" data-el="later">Nanti</button>
+        <button class="btn primary" type="button" data-el="action">Unduh Pembaruan</button>
+      </footer>
+    </div>
   </dialog>
 </template>
 
