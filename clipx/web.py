@@ -33,12 +33,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import __version__, background, captions, face, fetch, gpu, pipeline, project, reframe, storage, updater
+from . import __version__, ai_meta, background, captions, face, fetch, gpu, pipeline, project, reframe, storage, updater
 from . import export as export_settings
 from . import transcribe as transcribe_mod
 from .config import (APP_DIR, EDITOR_DEFAULTS, PROVIDERS, SHORTCUTS, Settings, default_clip_crop, effective_branding, ffmpeg, load_branding,
                      load_editor_prefs, load_keybindings, load_settings, save_env, validate_branding, validate_editor_prefs, validate_keybindings, merge_branding)
-from .llm import chat, on_model, typo_corrections, write_hook
+from .llm import ai_feature, chat, on_model, typo_corrections, write_hook
 from .media import CREATE_NO_WINDOW, Cancelled, VideoInfo, has_audio
 from .posts import compose_description, parse_sources, parse_tags, strip_footer
 from .transcribe import load_transcript, parse_srt
@@ -555,11 +555,103 @@ def test_settings(body: LLMSettings, model: str | None = None):
     draft.fallback_mode = "manual"
     draft.fallback_models = []
     try:
-        answer = chat(draft, [{"role": "user", "content": "Reply with the word OK."}], timeout=60)
+        with ai_feature("test"):
+            answer = chat(draft, [{"role": "user", "content": "Reply with the word OK."}], timeout=60)
     except RuntimeError as error:
         return {"ok": False, "message": str(error)[:400]}
     return {"ok": True, "model": getattr(answer, "model", draft.model),
             "message": f"{draft.model} replied: {answer.strip()[:60]}"}
+
+
+class AIPricingInput(BaseModel):
+    usd_to_idr: float | None = Field(None, gt=0, le=1_000_000, allow_inf_nan=False)
+    pricing: dict[str, dict[str, float]] | None = None
+
+
+class AIPrefsInput(BaseModel):
+    auto_polish_hook: bool | None = None
+    hook_rounds: int | None = Field(None, ge=1, le=2)
+    max_transcript_chars: int | None = Field(None, ge=10_000, le=400_000)
+    slice_prompt_ranges: bool | None = None
+
+
+class AISkillCreateInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    content: str = Field(min_length=1, max_length=50_000)
+    enabled: bool = True
+    scope: list[Literal["all", "analyze", "hook", "translate", "typos"]] = Field(default_factory=lambda: ["all"])
+
+
+class AISkillPatchInput(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=120)
+    content: str | None = Field(None, min_length=1, max_length=50_000)
+    enabled: bool | None = None
+    scope: list[Literal["all", "analyze", "hook", "translate", "typos"]] | None = None
+
+
+@app.get("/api/ai/usage")
+def get_ai_usage(period: Literal["today", "7d", "30d", "all"] = "all"):
+    return ai_meta.usage_summary(period)
+
+
+@app.post("/api/ai/usage/reset")
+def reset_ai_usage():
+    return ai_meta.reset_usage()
+
+
+@app.put("/api/ai/pricing")
+def update_ai_pricing(body: AIPricingInput):
+    try:
+        return ai_meta.save_pricing(usd_to_idr=body.usd_to_idr, pricing=body.pricing)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@app.get("/api/ai/prefs")
+def get_ai_prefs():
+    return ai_meta.load_ai_prefs()
+
+
+@app.put("/api/ai/prefs")
+def update_ai_prefs(body: AIPrefsInput):
+    patch = {k: v for k, v in body.model_dump().items() if v is not None}
+    try:
+        return ai_meta.save_ai_prefs(patch)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@app.get("/api/ai/skills")
+def get_ai_skills():
+    return {"items": ai_meta.list_skills()}
+
+
+@app.post("/api/ai/skills")
+def create_ai_skill(body: AISkillCreateInput):
+    try:
+        item = ai_meta.create_skill(body.name, body.content, enabled=body.enabled, scope=body.scope)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    return {"item": item, "items": ai_meta.list_skills()}
+
+
+@app.patch("/api/ai/skills/{sid}")
+def patch_ai_skill(sid: str, body: AISkillPatchInput):
+    patch = {k: v for k, v in body.model_dump().items() if v is not None}
+    try:
+        item = ai_meta.update_skill(_id(sid), patch)
+    except ValueError as error:
+        raise HTTPException(404 if "tidak ditemukan" in str(error) else 400, str(error)) from error
+    return {"item": item, "items": ai_meta.list_skills()}
+
+
+@app.delete("/api/ai/skills/{sid}")
+def delete_ai_skill(sid: str):
+    try:
+        ai_meta.delete_skill(_id(sid))
+    except ValueError as error:
+        raise HTTPException(404, str(error)) from error
+    return {"ok": True, "items": ai_meta.list_skills()}
 
 
 class GPUSettings(BaseModel):
@@ -1151,15 +1243,14 @@ def _apply_templates(pid, ids, body, cancel=None, emit=None):
                     if n >= len(faces):
                         break
                     pane["src"] = faces[n]
-                    if body.id in {"podcast_grid", "podcast_cards", "podcast_trio"}:
-                        try:
-                            keys = face.track_box(Path(source["path"]), source["width"], source["height"], clip["start"], clip["end"], faces[n], cancel=cancel)
-                            if keys:
-                                pane["track"] = {"keys": keys}
-                        except Cancelled:
-                            raise
-                        except (OSError, RuntimeError, TimeoutError, ValueError) as error:
-                            logging.warning("template track fallback: %s", error)
+                    try:
+                        keys = face.track_box(Path(source["path"]), source["width"], source["height"], clip["start"], clip["end"], faces[n], cancel=cancel)
+                        if keys:
+                            pane["track"] = {"keys": keys}
+                    except Cancelled:
+                        raise
+                    except (OSError, RuntimeError, TimeoutError, ValueError) as error:
+                        logging.warning("template track fallback: %s", error)
             elif crop["mode"] == "split":
                 crop["split"]["a"] = faces[0]
         if crop["mode"] == "face":
@@ -1750,6 +1841,7 @@ async def _preview_work(request, work):
 
 class TrackBoxInput(BaseModel):
     box: dict
+    ref_time: float | None = Field(None, ge=0, allow_inf_nan=False)
 
 
 class CutoutInput(BaseModel):
@@ -1832,7 +1924,7 @@ async def track_marked_face(pid: str, cid: str, body: TrackBoxInput, request: Re
         raise HTTPException(400, str(error)) from error
     source = p["source"]
     keys = await _preview_work(request, lambda cancel: face.track_box(Path(source["path"]),
-        source["width"], source["height"], clip["start"], clip["end"], box, cancel))
+        source["width"], source["height"], clip["start"], clip["end"], box, cancel, ref_time=body.ref_time))
     return {"keys": keys}
 
 
