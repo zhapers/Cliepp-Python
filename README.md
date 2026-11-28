@@ -14,6 +14,7 @@
   <p>
     <a href="#-bahasa-indonesia">Bahasa Indonesia</a> &nbsp;·&nbsp;
     <a href="#-english">English</a> &nbsp;·&nbsp;
+    <a href="#-spesifikasi--requirements">Requirements</a> &nbsp;·&nbsp;
     <a href="#-alur-kerja--pipeline">Pipeline</a> &nbsp;·&nbsp;
     <a href="#-cli--konfigurasi-llm">CLI &amp; LLM</a>
   </p>
@@ -89,6 +90,22 @@ Membangun versi executable & paket portable:
 - **Mode Standar / Source**: disimpan di **`%LOCALAPPDATA%\clipx`** (dapat diubah dengan env `CLIPX_HOME`).
 - File video lokal hanya direferensikan (*tidak disalin*), sehingga menghapus project tidak akan menghapus video asli Anda.
 
+<a name="-spesifikasi--requirements"></a>
+### 💻 Spesifikasi Sistem (Minimum & Recommended)
+
+Cliepp mendukung **Windows 10 (64-bit) ke atas** (Windows 10 versi 1809+ & Windows 11).
+
+| Komponen | Minimum | Recommended |
+|---|---|---|
+| **Sistem Operasi** | **Windows 10 64-bit** (versi 1809 / build 17763 atau lebih baru) | **Windows 10 22H2** atau **Windows 11 64-bit** |
+| **Prosesor (CPU)** | x64 **4-Core** dengan dukungan **AVX2** *(Intel Core i3 Gen 6+ / AMD Ryzen 3+)* | x64 **6–8 Core+** *(Intel Core i5/i7 Gen 10+ / AMD Ryzen 5 3600+)* |
+| **RAM** | **8 GB RAM** *(cukup untuk model Whisper `Low / small` & render 720p/1080p)* | **16 GB RAM+** *(nyaman untuk model `Medium Turbo INT8` / `Best Large-v3 Turbo` & proyek panjang)* |
+| **GPU / Grafis** | Integrated GPU (Intel UHD / AMD Vega) atau GTX 10-series *(fallback CPU `libx264` otomatis aktif)* | GPU dengan hardware encoder (**NVIDIA NVENC** GTX 1650/RTX+, **Intel QSV**, atau **AMD AMF**) |
+| **Penyimpanan** | **4 GB** ruang kosong *(~812 MB app portable + ~486 MB model `small` + hasil render)* | **15 GB+ SSD** *(untuk model `Medium` ~818 MB / `Best` ~1.62 GB & file export)* |
+| **Runtime (Portable)** | **Microsoft Edge WebView2 Runtime** *(bawaan Windows 11 & mayoritas Windows 10 ter-update; FFmpeg, FFprobe, & MSVC runtime sudah dibundel)* | Windows 10/11 dengan **WebView2 Runtime** terbaru |
+| **Khusus Mode Source** | Python **3.11+ (64-bit)**, `FFmpeg` (`libass`), & Visual C++ Redistributable 2015–2022 x64 | Python **3.11.9 (64-bit)** + virtual environment `.venv` |
+| **Jaringan** | Internet untuk API AI (`Gemini`/`Groq`/dll) atau endpoint lokal (`Ollama`), serta unduh model awal | Koneksi stabil untuk impor YouTube, auto-update, & unduh model HuggingFace |
+
 ---
 
 <a name="-english"></a>
@@ -123,6 +140,21 @@ python -m clipx app
 .\build.ps1            # Build dist\Cliepp\Cliepp.exe
 .\build-portable.ps1   # Build Cliepp-Portable\ + Cliepp-Portable-win64.zip
 ```
+
+### 💻 System Requirements (Windows 10 & Up)
+
+Cliepp supports **Windows 10 (64-bit) and newer** (Windows 10 1809+ & Windows 11).
+
+| Component | Minimum | Recommended |
+|---|---|---|
+| **OS** | **Windows 10 64-bit** (version 1809 / build 17763 or newer) | **Windows 10 22H2** or **Windows 11 64-bit** |
+| **CPU** | x64 **4-Core** with **AVX2** support *(Intel Core i3 6th Gen+ / AMD Ryzen 3+)* | x64 **6–8 Core+** *(Intel Core i5/i7 10th Gen+ / AMD Ryzen 5 3600+)* |
+| **Memory (RAM)** | **8 GB RAM** *(sufficient for Whisper `Low / small` & 720p/1080p exports)* | **16 GB RAM+** *(recommended for `Medium Turbo INT8` / `Best Large-v3 Turbo` & long videos)* |
+| **GPU** | Integrated GPU (Intel UHD / Radeon) or GTX 10-series *(CPU `libx264` fallback included)* | Hardware-encoding GPU (**NVIDIA NVENC** GTX 1650/RTX+, **Intel QSV**, or **AMD AMF**) |
+| **Storage** | **4 GB** free space *(~812 MB portable app + ~486 MB `small` model + exports)* | **15 GB+ SSD** *(for `Medium` ~818 MB / `Best` ~1.62 GB Whisper models & exports)* |
+| **Runtime (Portable)** | **Microsoft Edge WebView2 Runtime** *(built into Windows 11 & updated Windows 10; FFmpeg, FFprobe, & MSVC runtime are bundled)* | Up-to-date Windows 10/11 **WebView2 Runtime** |
+| **Source / Dev Only** | Python **3.11+ (64-bit)**, `FFmpeg` (`libass`), & Visual C++ Redistributable 2015–2022 x64 | Python **3.11.9 (64-bit)** + `.venv` |
+| **Network** | Internet for AI provider APIs (`Gemini`/`Groq`/etc.) or local LLM (`Ollama`), plus first-time model downloads | Stable broadband for YouTube import, auto-update, & HuggingFace downloads |
 
 ---
 
