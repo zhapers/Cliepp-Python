@@ -216,21 +216,144 @@ window.syncUpdateBadge = (info) => {
   updChip.textContent = typeof window.tr === "function" ? window.tr(raw) : raw;
   updChip.title = info.staged ? "Pembaruan siap dipasang. Klik untuk restart & terapkan." : "Versi baru tersedia. Klik untuk melihat detail.";
 };
-if (updChip) updChip.addEventListener("click", () => {
-  sessionStorage.setItem("clipx.settingsTab", "update");
-  if (settings) {
-    settings.view.root.querySelector('[data-settings="update"]')?.click();
-  } else {
-    location.hash = "#/models";
-  }
-});
+let updateDlg = null;
+function openUpdateDialog() {
+  if (updateDlg) return;
+  const view = template("t-updater"), ctx = context(), { root: dlg, els } = view;
+  const opener = document.activeElement;
+  let info = null, busyApply = false;
+  const close = () => {
+    if (!updateDlg) return;
+    updateDlg = null;
+    ctx.dispose();
+    dlg.close();
+    dlg.remove();
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  };
+  updateDlg = { view, ctx, close };
+  document.body.append(dlg);
+  ctx.on(els.close, "click", close);
+  ctx.on(els.later, "click", close);
+  dismissDialog(ctx, dlg, close);
+  dlg.showModal();
+
+  const liveUpdateJob = () => [...Jobs.live.values()].find((j) => j.kind === "update");
+  const draw = () => {
+    if (!ctx.alive || !info) return;
+    window.syncUpdateBadge(info);
+    const cur = info.current_version || "0.1.0";
+    const targetVer = info.staged ? info.staged_version : info.latest_version;
+    const job = liveUpdateJob();
+    const staged = Boolean(info.staged);
+    els.title.textContent = tr(staged ? "Pembaruan Siap Dipasang" : info.available ? "Pembaruan Tersedia" : "Pembaruan Aplikasi");
+    els.verBadge.textContent = targetVer ? "v" + targetVer : "v" + cur;
+    els.verBadge.className = "badge wh-now " + (staged ? "ok" : info.available ? "warn" : "");
+    els.verLine.textContent = targetVer && (staged || info.available)
+      ? "v" + cur + " → v" + targetVer + (info.portable ? " · Mode Portable" : "")
+      : tr("Aplikasi sudah menggunakan versi terbaru.") + " (v" + cur + ")";
+    const mb = info.asset_size ? Math.round(info.asset_size / 1048576) : 0;
+    els.sizeBadge.textContent = mb ? mb + " MB" : "";
+    els.sizeBadge.hidden = !mb || staged;
+
+    const noteRaw = [info.release_name && info.release_notes && !info.release_notes.includes(info.release_name) ? "## " + info.release_name : "", info.release_notes || ""].filter(Boolean).join("\n\n");
+    if (noteRaw) { renderUpdateNotes(els.notes, noteRaw); els.notes.hidden = false; }
+    else els.notes.hidden = true;
+
+    if (job) {
+      const pct = Math.max(0, Math.min(100, Math.round((job.progress || 0) * 100)));
+      els.progWrap.hidden = false;
+      els.progText.textContent = job.message || tr("Mengunduh pembaruan...");
+      els.progPct.textContent = pct + "%";
+      els.progBar.firstElementChild.style.width = pct + "%";
+      els.progBar.setAttribute("aria-valuenow", String(pct));
+      els.action.hidden = false;
+      els.action.disabled = true;
+      els.action.textContent = tr("Mengunduh...") + " " + pct + "%";
+      els.action.dataset.mode = "busy";
+      say(els.msg, null, "");
+      return;
+    }
+    els.progWrap.hidden = true;
+    if (staged) {
+      els.action.hidden = false;
+      els.action.disabled = busyApply;
+      els.action.textContent = tr("Restart Aplikasi");
+      els.action.dataset.mode = "apply";
+      say(els.msg, true, "Pembaruan v" + targetVer + " siap! Klik Restart Aplikasi untuk menerapkan & memuat ulang versi terbaru.");
+    } else if (info.available) {
+      els.action.hidden = false;
+      els.action.disabled = false;
+      els.action.textContent = tr("Unduh Pembaruan");
+      els.action.dataset.mode = "download";
+      say(els.msg, null, info.error || "");
+    } else {
+      els.action.hidden = true;
+      say(els.msg, info.error ? false : null, info.error || "");
+    }
+  };
+
+  const refresh = async () => {
+    try {
+      let data = await api("/api/updater");
+      if (!data.staged && (!data.release_notes || !data.available)) {
+        try { data = await api("/api/updater/check", { method: "POST" }); } catch {}
+      }
+      if (!ctx.alive) return;
+      info = data;
+      draw();
+    } catch (error) {
+      if (ctx.alive) say(els.msg, false, error.message);
+    }
+  };
+  ctx.defer(Jobs.on((job) => {
+    if (job.kind !== "update" || !ctx.alive) return;
+    if (["done", "error", "cancelled"].includes(job.status)) {
+      if (job.status !== "done") {
+        draw();
+        say(els.msg, false, job.error || "Unduhan pembaruan dibatalkan.");
+        return;
+      }
+      refresh();
+      return;
+    }
+    draw();
+  }));
+  ctx.on(els.action, "click", async () => {
+    const mode = els.action.dataset.mode;
+    if (mode === "download") {
+      els.action.disabled = true;
+      say(els.msg, null, tr("Mengunduh pembaruan..."));
+      try {
+        await Jobs.run("/api/updater/install", {});
+        draw();
+      } catch (error) {
+        if (ctx.alive) { els.action.disabled = false; say(els.msg, false, error.message); }
+      }
+    } else if (mode === "apply") {
+      busyApply = true;
+      els.action.disabled = true;
+      els.later.disabled = true;
+      say(els.msg, true, tr("Memasang pembaruan & memulai ulang aplikasi..."));
+      try {
+        const res = await api("/api/updater/apply", { method: "POST" });
+        if (ctx.alive) say(els.msg, true, res.message || tr("Memasang pembaruan & memulai ulang aplikasi..."));
+      } catch (error) {
+        busyApply = false;
+        els.later.disabled = false;
+        if (ctx.alive) { draw(); say(els.msg, false, error.message); }
+      }
+    }
+  });
+  refresh();
+}
+if (updChip) updChip.addEventListener("click", openUpdateDialog);
 
 let autoUpdateStarted = false;
 Jobs.on((job) => {
   if (job.kind === "update" && job.status === "done") {
     api("/api/updater").then((info) => {
       window.syncUpdateBadge(info);
-      if (info.staged) toast("Pembaruan v" + info.staged_version + " siap! Klik Update di kanan atas untuk restart & pasang.");
+      if (info.staged && !updateDlg) toast("Pembaruan v" + info.staged_version + " siap! Klik Update di kanan atas untuk restart & pasang.");
     }).catch(() => {});
   }
 });
@@ -252,7 +375,7 @@ configReady.then(() => {
           toast("Mengunduh pembaruan v" + checked.latest_version + " secara otomatis...");
           Jobs.run("/api/updater/install", {}).catch(() => {});
         } else {
-          toast("Pembaruan Cliepp v" + checked.latest_version + " tersedia! Cek menu Pengaturan > Pembaruan.");
+          toast("Pembaruan Cliepp v" + checked.latest_version + " tersedia! Klik tombol Update di bar atas.");
         }
       }
     } catch {}
