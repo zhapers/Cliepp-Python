@@ -615,8 +615,25 @@ function safeZoneRects(platform) {
 VIEWS.editor = async (root, ctx, { pid, cid }) => {
   const { els } = root;
   const r = root.studio?.root || root.root;
-  const save = debouncer(400);
-  ctx.defer(() => save.flush());
+  const drawAutosaveHint = (state) => {
+    if (!els.autosaveHint) return;
+    const h = formatAutosaveHint(state);
+    els.autosaveHint.textContent = h.text;
+    els.autosaveHint.className = h.cls;
+    els.autosaveHint.title = h.title;
+  };
+  const save = autoSaver(drawAutosaveHint);
+  configReady.then(() => { if (ctx.alive) save.syncSchedule(); });
+  ctx.defer(() => save.teardown());
+  if (els.autosaveHint) {
+    ctx.on(els.autosaveHint, "click", async () => {
+      if (save.pendingCount() > 0) await doSave();
+      else {
+        sessionStorage.setItem("clipx.settingsTab", "display");
+        location.hash = "#/models";
+      }
+    });
+  }
   let project, clip, words = [], events = [], raf = 0;  let fmt = root.studio?.clipState.get(cid)?.fmt || ((lastFormats[0] && CONFIG.formats.includes(lastFormats[0])) ? lastFormats[0] : (CONFIG.formats[0] || "9:16"));
   let frameW = 0, frameH = 0, shownEvent = -2, shownWord = -1, selectedKf = -1, dragging = null, wordSel = null;
   let previewPick = "";
@@ -839,7 +856,8 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   };
 
   // undo/redo: snapshots are JSON strings of everything the editor edits; record() runs after each commit.
-  const HIST_MAX = 100, CLIP_KEYS = ["start", "end", "title", "hook", "description", "crop", "style", "words", "words_covered", "words_deleted", "cuts", "splits", "overlays", "volume_keys", "timeline"];
+  const histMax = () => editorPrefs().undoLimit;
+  const CLIP_KEYS = ["start", "end", "title", "hook", "description", "crop", "style", "words", "words_covered", "words_deleted", "cuts", "splits", "overlays", "volume_keys", "timeline"];
   const past = [], future = [];
   const snapshot = () => JSON.stringify({ clip: { ...clip, hook_score: undefined }, style: project.style, branding: project.branding });
   let hlast = snapshot(), hkey = "", hcontrol = null, hbusy = false;
@@ -862,7 +880,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     if (now === hlast) return;
     const control = document.activeElement;
     const continuous = control && control.matches("input:not([type=checkbox]):not([type=button]), textarea");
-    if (!(continuous && key === hkey && control === hcontrol)) { past.push({ json: hlast, label: historyLabel(key) }); if (past.length > HIST_MAX) past.shift(); }
+    if (!(continuous && key === hkey && control === hcontrol)) { past.push({ json: hlast, label: historyLabel(key) }); while (past.length > histMax()) past.shift(); }
     hkey = key; hcontrol = control; hlast = now;
     future.length = 0;
     drawHist();
@@ -887,13 +905,16 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
       label = entry.label;
       const nowJson = snapshot(), cur = JSON.parse(nowJson), snap = JSON.parse(entry.json);
       to.push({ json: nowJson, label });
-      if (to.length > HIST_MAX) to.shift();
+      while (to.length > histMax()) to.shift();
       const diff = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
       const body = {};
       for (const k of CLIP_KEYS) {
         if (!diff(cur.clip[k], snap.clip[k])) continue;
         const v = snap.clip[k];
-        if (["style", "words", "words_covered", "words_deleted"].includes(k)) body[k] = v ?? {}; else if (k === "timeline") body[k] = v ?? null; else if (v != null) body[k] = v;
+        if (["style", "words", "words_covered", "words_deleted"].includes(k)) body[k] = v ?? {};
+        else if (["cuts", "splits", "overlays", "volume_keys"].includes(k)) body[k] = v ?? [];
+        else if (k === "timeline") body[k] = v ?? null;
+        else if (v != null) body[k] = v;
       }
       timed = "start" in body || "end" in body;
       if ("crop" in body || timed) cropRevision++;
@@ -954,6 +975,7 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
     audioKey = -1;
     wordsChanged();
     drawCropHint();
+    if (els.captionAnchor) els.captionAnchor.textContent = clip.caption_anchor?.derived && !("position" in (project.style || {})) && !("position" in (clip.style || {})) ? "Posisi caption otomatis" : "Posisi caption mengikuti pengaturanmu";
     if (timed) { placed = ""; reloadMedia(); seekTo(0); }
     drawOv();
     drawOvTrack();
@@ -6493,7 +6515,11 @@ VIEWS.editor = async (root, ctx, { pid, cid }) => {
   if (root.studio) {
     const previous = root.studio.clipState.get(cid);
     if (previous) {
-      if (previous.json === snapshot()) { past.push(...previous.past); future.push(...previous.future); drawHist(); }
+      if (previous.json === snapshot()) {
+        past.push(...previous.past.slice(-histMax()));
+        future.push(...previous.future.slice(-histMax()));
+        drawHist();
+      }
       showGroup(previous.group);
       if (video.readyState && Number.isFinite(previous.time)) video.currentTime = previous.time;
     }
