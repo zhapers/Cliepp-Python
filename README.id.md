@@ -1,113 +1,149 @@
-<p align="center">
-  <img src="clipx/static/cliepp.png" alt="Logo Cliepp" width="96" height="96">
-</p>
+﻿<div align="center">
+  <img src="clipx/static/cliepp.png" alt="Logo Cliepp" width="76" height="76">
 
 # Cliepp
 
-<p align="center"><strong>Video panjang masuk. Klip pendek keluar.</strong><br>
-Temukan momennya, potong di timeline multitrack, lalu ekspor klip bertakarir dalam rasio 9:16, 1:1, atau 16:9 di Windows.</p>
+<strong>Video panjang jadi klip pendek siap upload — lokal di Windows</strong><br>
+<sub>Ubah rekaman panjang menjadi klip vertikal &amp; multi-format siap media sosial dengan takarir kata-per-kata beranimasi, lajur pembicara, dan timeline multitrack bergaya CapCut.</sub>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20%C2%B7%2064--bit-0078D4?style=flat-square" alt="Windows 10/11 64-bit">
-  <img src="https://img.shields.io/badge/Source-Python%203.11%20%C2%B7%2064--bit-3776AB?style=flat-square" alt="Python 3.11 64-bit">
-  <img src="https://img.shields.io/badge/WebView2-required-5E5E5E?style=flat-square" alt="WebView2 Runtime diperlukan">
-  <img src="https://img.shields.io/badge/Transcription-local-2EA043?style=flat-square" alt="Transkripsi lokal">
-</p>
+<img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-181A1F?style=for-the-badge&logo=windows&logoColor=F5C451" alt="Windows 10/11">
+<img src="https://img.shields.io/badge/Python-3.11%2B-181A1F?style=for-the-badge&logo=python&logoColor=F5C451" alt="Python 3.11+">
+<img src="https://img.shields.io/badge/Formats-9%3A16%20%C2%B7%201%3A1%20%C2%B7%2016%3A9-181A1F?style=for-the-badge" alt="9:16, 1:1, 16:9">
+<img src="https://img.shields.io/badge/Build-Portable%20Ready-F5C451?style=for-the-badge&labelColor=181A1F" alt="Portable Ready">
 
-<p align="center">
-  <a href="https://github.com/zhapers/Cliepp/releases/latest"><strong>Unduh</strong></a>
-  &nbsp;·&nbsp; <a href="#fitur">Fitur</a>
-  &nbsp;·&nbsp; <a href="#alur-kerja">Alur kerja</a>
-  &nbsp;·&nbsp; <a href="#mulai-cepat">Mulai cepat</a>
-  &nbsp;·&nbsp; <a href="#jalankan-dari-kode-sumber">Jalankan dari kode sumber</a>
-  &nbsp;·&nbsp; <strong>Bahasa Indonesia</strong>
-  &nbsp;·&nbsp; <a href="README.md">English</a>
-</p>
+<a href="README.md">English</a> &nbsp;·&nbsp;
+**Bahasa Indonesia** &nbsp;·&nbsp;
+<a href="#fitur-utama">Fitur Utama</a> &nbsp;·&nbsp;
+<a href="#menjalankan-dan-build">Jalankan &amp; Build</a> &nbsp;·&nbsp;
+<a href="#spesifikasi">Spesifikasi</a> &nbsp;·&nbsp;
+<a href="#cli">CLI</a> &nbsp;·&nbsp;
+<a href="https://github.com/zhapers/Cliepp/releases/latest">Unduh</a>
+
+</div>
 
 ---
 
-Cliepp adalah aplikasi desktop Windows untuk mengubah rekaman panjang menjadi klip pendek yang siap dibagikan. Transkripsi berjalan lokal, AI menyarankan bagian menarik lewat endpoint yang Anda atur, lalu potongannya dirapikan di timeline sebelum diekspor.
-
-<a id="fitur"></a>
-## ✨ Fitur
-
-| Bagian | Fungsi |
-|---|---|
-| **Timeline** | Potong klip, atur trek audio/SFX dengan waveform dan keyframe volume, tambahkan overlay teks, gambar, atau video, hapus latar, dan pasang transisi. |
-| **Bingkai** | Sesuaikan bingkai ke 9:16, 1:1, atau 16:9 dengan mode blur, center, atau face. Pelacakan wajah per panel dan pratinjau ganda bergaya OBS (EDIT + OUTPUT). |
-| **Takarir** | Edit kata per kata, pakai gaya dan animasi (Pop, Bounce, Highlight, Fade, Rise, Zoom, Typewriter), lalu ekspor SRT atau ASS. |
-| **Pembicara** | Kelompokkan ucapan per pembicara. Labelnya perkiraan, maksimal 6 label. |
-| **Transkripsi** | Transkripsi lokal dengan faster-whisper. |
-| **Bagian menarik (AI)** | Kirim transkrip, waktu, dan arahan Anda ke endpoint yang diatur, lokal atau hosted, untuk saran bagian menarik. |
-| **Impor dan ekspor** | Mulai dari file lokal atau tautan YouTube, lalu render video atau ekspor file takarir. |
-
-<a id="alur-kerja"></a>
-## 🛠️ Alur kerja
-
-1. **Temukan momennya.** Transkripsi lokal dengan faster-whisper. Minta AI mencari topik atau arahan, atau tentukan sendiri waktu mulai dan selesai.
-2. **Rapikan potongannya.** Potong, atur audio, tambahkan overlay, perbaiki takarir kata per kata, dan jaga pembicara tetap di bingkai dengan pelacakan per panel.
-3. **Ekspor.** Pilih vertikal, persegi, atau lanskap. Bakar takarir bergaya, render video polos, atau simpan SRT/ASS.
-
-## 🔒 Privasi
+Cliepp adalah aplikasi desktop Windows yang mengubah video panjang (file lokal atau tautan YouTube) menjadi klip siap upload berasio `9:16`, `1:1`, atau `16:9`, dengan takarir kata-per-kata beranimasi, lajur pembicara, dan timeline multitrack bergaya CapCut.
 
 > [!NOTE]
-> Transkripsi dan render berjalan di komputer Anda. Pemilihan bagian oleh AI mengirim transkrip, waktu, dan arahan Anda ke endpoint yang diatur. Terjemahan dan pemeriksaan salah ketik juga mengirim teks. Gunakan endpoint lokal yang kompatibel jika teks tidak boleh keluar dari komputer. Impor YouTube, unduhan model, dan pemeriksaan pembaruan memerlukan koneksi internet.
+> **Kerja lokal dan panggilan AI.** Transkripsi dan render berjalan di komputer Anda. Panggilan AI — pemilihan bagian menarik, terjemahan, dan pemeriksaan salah ketik — mengirim transkrip, teks, dan waktu ke endpoint yang Anda atur. Koneksi jaringan hanya diperlukan untuk endpoint AI, impor YouTube, unduhan model, dan pemeriksaan pembaruan.
 
-<a id="mulai-cepat"></a>
-## 🚀 Mulai cepat
+<a name="fitur-utama"></a>
+## ✨ Fitur Utama
 
-1. Unduh `Cliepp-Portable-win64.zip` dari [Rilis](https://github.com/zhapers/Cliepp/releases/latest).
-2. Ekstrak seluruh arsip lalu buka `Cliepp.exe`. FFmpeg, FFprobe, dan model wajah sudah menyatu di paket. Windows 10/11 (64-bit) juga memerlukan Microsoft Edge WebView2 Runtime.
-3. Impor file video atau tautan YouTube yang boleh Anda gunakan. Tambahkan klip secara manual, atau atur penyedia AI di **Pengaturan** untuk saran bagian menarik.
+| Bagian | Kemampuan |
+|---|---|
+| **Pemilihan Klip AI** | Hasilkan **1–30 klip** sekaligus lewat prompt kustom (*Moments to find*) atau analisis video penuh, lengkap dengan skor viral (`0–100`), kalimat pembuka, serta takarir sosial & tagar siap upload. |
+| **Transkrip & Pembicara** | Transkripsi lokal `faster-whisper`, pengelompokan pembicara ke lajur teks terpisah dengan label perkiraan (maksimal 6), terjemahan AI yang mempertahankan pembicara, pemeriksaan salah ketik AI, edit langsung di timeline (`double-click`), dan **Spasi = kata baru** di Popup Kata mengambang. |
+| **Pratinjau Ganda & Bingkai** | Kanvas **EDIT** + **OUTPUT** berdampingan, tata letak default **Split 35% / 65%**, pelacakan wajah MediaPipe, pembingkaian blur/center/face, dan panduan safe area TikTok/Reels/Shorts. |
+| **Timeline, Audio & VFX** | Transisi potongan halus (`Fade`, `Fade White`, `Fade Black`, `Slide`), trek Audio & SFX dengan waveform & keyframe volume, penghapusan latar, overlay, dan `+ Tambah klip custom` inline. |
+| **Gaya Takarir & Brand Kit** | Preset dan animasi (`Pop`, `Bounce`, `Highlight`, `Fade`, `Rise`, `Zoom`, `Typewriter`), dukungan penuh font Windows, watermark, intro/outro, dan hook bergaya. |
+| **Portable & Pembaruan Otomatis** | Folder portable mandiri (`Cliepp-Portable`) yang menyimpan semua data di `.\data`, notifikasi pembaruan GitHub Release di bar atas, dan sakelar **Auto-update** on/off di **Pengaturan > Pembaruan**. |
 
-## 📚 Referensi
+<a name="menjalankan-dan-build"></a>
+## 🚀 Jalankan &amp; Build
 
-<a id="jalankan-dari-kode-sumber"></a>
-### 🧑‍💻 Jalankan dari kode sumber
+### 📦 Rilis Portable
 
-Kebutuhan: Windows 10/11 (64-bit), WebView2 Runtime, Python 3.11 (64-bit), serta `ffmpeg`/`ffprobe` di `PATH` dengan dukungan `libass` untuk takarir yang dibakar ke video.
+1. Unduh `Cliepp-Portable-win64.zip` dari **[Rilis (Repo Publik)](https://github.com/zhapers/Cliepp/releases/latest)**.
+2. Ekstrak seluruh folder ke lokasi mana pun (`Cliepp-Portable\`).
+3. Jalankan `Cliepp.exe` (sudah termasuk `ffmpeg`, `ffprobe`, dan model deteksi wajah).
+4. Selama `portable.txt` ada di sebelah `Cliepp.exe`, project, hasil render, `.env`, dan cache model tersimpan di `.\data`.
 
-Dari root repositori di PowerShell:
+> [!TIP]
+> Rilis portable dan pembaruan otomatis ditarik langsung dari repositori publik **[zhapers/Cliepp](https://github.com/zhapers/Cliepp)** tanpa perlu token GitHub. Sakelar **Auto-update** bisa diubah kapan saja di **Pengaturan > Pembaruan**.
+
+### 🧑‍💻 Dari Kode Sumber
+
+Prasyarat: **Windows 10/11** (WebView2 Runtime), **Python 3.11 (64-bit)**, dan **FFmpeg** dengan dukungan `libass` (`winget install Gyan.FFmpeg`).
 
 ```powershell
-py -3.11 -m venv .venv
+py -3.11 -m venv .venv                                      # buat environment
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m clipx doctor
-.\.venv\Scripts\python.exe -m clipx app
+.\.venv\Scripts\python.exe -m clipx doctor                  # periksa setup
+.\.venv\Scripts\python.exe -m clipx app                     # jalankan aplikasi desktop
 ```
 
-### 🔑 Konfigurasi AI
-
-Pilih penyedia dan model di **Pengaturan**. Saat menjalankan dari kode sumber, gunakan [`.env.example`](.env.example) sebagai templat `.env` di root repositori. Penyedia hosted dan endpoint lokal yang kompatibel sama-sama bisa dipakai. Jangan simpan API key di Git atau arsip yang dibagikan.
-
-### ⌨️ Baris perintah
-
-Pakai `--segment` untuk memotong rentang waktu yang sudah diketahui tanpa memanggil LLM, `--direction` untuk mengarahkan pemilihan bagian, dan `-n` untuk menentukan jumlah klip yang diminta:
+### 🏗️ Build
 
 ```powershell
-python -m clipx run talk.mp4 --segment 1:20-2:05
-python -m clipx run talk.mp4 -n 4 --direction "Cari pembahasan harga"
-python -m clipx run --help
+.\build.ps1            # Output di dist\Cliepp\Cliepp.exe
+.\build-portable.ps1   # Output di Cliepp-Portable\ dan Cliepp-Portable-win64.zip
 ```
 
-### 💾 Penyimpanan data
+<a name="penyimpanan"></a>
+## 💾 Lokasi Penyimpanan Data
 
-- **Mode portable:** `data\` di sebelah exe jika ada `portable.txt`. Simpan folder itu saat memindahkan instalasi.
-- **Mode standar:** `%LOCALAPPDATA%\clipx`
-- **Override:** atur `CLIPX_HOME`
+- **Mode portable** (`portable.txt` di sebelah `Cliepp.exe`): project, hasil export, `.env`, dan cache model disimpan di **`.\data`**.
+- **Mode standar / kode sumber**: disimpan di **`%LOCALAPPDATA%\clipx`** (dapat diubah lewat environment variable `CLIPX_HOME`).
+- File video lokal hanya direferensikan, tidak disalin, sehingga menghapus project tidak menghapus video asli.
 
-Pembaruan otomatis diambil dari rilis GitHub.
+<a name="spesifikasi"></a>
+## 💻 Spesifikasi Sistem
 
-### 📦 Build dan pemeriksaan
+Cliepp mendukung **Windows 10 (64-bit) ke atas** (Windows 10 versi 1809+ dan Windows 11).
+
+| Komponen | Minimum | Recommended |
+|---|---|---|
+| **Sistem Operasi** | **Windows 10 64-bit** (versi 1809 / build 17763 atau lebih baru) | **Windows 10 22H2** atau **Windows 11 64-bit** |
+| **Prosesor (CPU)** | x64 **4-Core** dengan dukungan **AVX2** *(Intel Core i3 Gen 6+ / AMD Ryzen 3+)* | x64 **6–8 Core+** *(Intel Core i5/i7 Gen 10+ / AMD Ryzen 5 3600+)* |
+| **RAM** | **8 GB RAM** *(cukup untuk model Whisper `Low / small` & render 720p/1080p)* | **16 GB RAM+** *(nyaman untuk model `Medium Turbo INT8` / `Best Large-v3 Turbo` & proyek panjang)* |
+| **GPU / Grafis** | Integrated GPU (Intel UHD / AMD Vega) atau GTX 10-series *(fallback CPU `libx264` otomatis aktif)* | GPU dengan hardware encoder (**NVIDIA NVENC** GTX 1650/RTX+, **Intel QSV**, atau **AMD AMF**) |
+| **Penyimpanan** | **4 GB** ruang kosong *(~812 MB app portable + ~486 MB model `small` + hasil render)* | **15 GB+ SSD** *(untuk model `Medium` ~818 MB / `Best` ~1.62 GB & file export)* |
+| **Runtime (Portable)** | **Microsoft Edge WebView2 Runtime** *(bawaan Windows 11 & mayoritas Windows 10 ter-update; FFmpeg, FFprobe, & MSVC runtime sudah dibundel)* | Windows 10/11 dengan **WebView2 Runtime** terbaru |
+| **Khusus Mode Source** | Python **3.11+ (64-bit)**, `FFmpeg` (`libass`), & Visual C++ Redistributable 2015–2022 x64 | Python **3.11.9 (64-bit)** + `.venv` |
+| **Jaringan** | Internet untuk API penyedia AI (`Gemini`/`Groq`/dll) atau LLM lokal (`Ollama`), serta unduh model awal | Koneksi stabil untuk impor YouTube, auto-update, & unduh model HuggingFace |
+
+<a name="cli"></a>
+## ⌨️ CLI &amp; Penyedia AI
+
+### Perintah CLI
 
 ```powershell
-.\.venv\Scripts\python.exe -B check.py
-.\build.ps1
-.\build-portable.ps1
+python -m clipx doctor
+python -m clipx run talk.mp4 -d "focus on the pricing argument" -n 4 --reframe face
+python -m clipx run talk.mp4 --segment 1:20-2:05 --segment 4:10-5:00
+python -m clipx app
 ```
 
-`build.ps1` menghasilkan `dist\Cliepp\Cliepp.exe`. `build-portable.ps1` mengemasnya menjadi `Cliepp-Portable-win64.zip`.
+| Flag | Deskripsi |
+|---|---|
+| `-o, --out` | Folder output (default `clips/<video stem>`) |
+| `-n, --clips` | Jumlah klip yang diminta |
+| `--min`, `--max` | Batas durasi klip dalam detik (default `30–90`) |
+| `-d, --direction` | Arahan prompt bebas atau rentang waktu |
+| `--reframe` | `blur` (default), `center`, `face` |
+| `--segment START-END` | Potong manual tanpa LLM, bisa diulang |
+| `--transcript PATH` | Gunakan ulang atau tulis JSON transkrip |
+| `--no-captions` | Render tanpa takarir yang dibakar |
 
----
+### Penyedia AI
 
-**Atribusi:** kredit proyek hulu dan pemberitahuan pihak ketiga ada di [THIRD-PARTY.md](THIRD-PARTY.md).
+Atur di **Pengaturan** di aplikasi atau di file `.env` (lihat [`.env.example`](.env.example)):
+
+| Provider | Default Base URL | Default Model |
+|---|---|---|
+| `openai` | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-flash` |
+| `groq` | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` |
+| `anthropic` | `https://api.anthropic.com/v1` | `claude-opus-5-5` |
+| `custom` | `http://127.0.0.1:11434/v1` | Sesuaikan `LLM_MODEL` |
+
+- Endpoint apa pun yang kompatibel dengan OpenAI dapat dipakai (`localhost` tidak memerlukan API key).
+- Model cadangan didukung lewat `LLM_FALLBACK_MODELS` (dipisahkan koma) dengan `LLM_FALLBACK_MODE=manual|auto`, pindah otomatis saat rate-limit `429`, error `5xx`, atau respons bermasalah.
+
+<a name="verifikasi"></a>
+## ✅ Verifikasi
+
+```powershell
+python check.py
+```
+
+Menjalankan rangkaian pengujian proyek, mencakup validasi output model, timing takarir, render ASS, paritas timeline, pemisahan pembicara, API pembaruan, dan render FFmpeg nyata.
+
+<a name="catatan"></a>
+## 📝 Catatan &amp; Atribusi
+
+- Implementasi independen (bukan fork), terinspirasi dari [yt-short-clipper](https://github.com/jipraks/yt-short-clipper) (MIT). Lihat [THIRD-PARTY.md](THIRD-PARTY.md) untuk daftar lisensi komponen pihak ketiga.
+- Whisper berjalan di CPU secara default (~500 MB unduhan pertama untuk model `small`); untuk akselerasi GPU NVIDIA atur `WHISPER_DEVICE=cuda` (butuh cuBLAS/cuDNN 12) atau aktifkan encoding GPU (**NVENC / QSV / AMF**) di **Pengaturan > Render**.
+- Gunakan hanya untuk video yang Anda miliki atau memiliki izin penggunaan.
