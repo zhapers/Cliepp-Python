@@ -1,31 +1,71 @@
+<p align="center">
+  <img src="clipx/static/cliepp.png" alt="Logo Cliepp" width="96" height="96">
+</p>
+
 # Cliepp
 
-<img src="clipx/static/cliepp.png" width="64" height="64" alt="Logo Cliepp">
+<p align="center"><strong>Video panjang masuk. Klip pendek keluar.</strong><br>
+Temukan momennya, potong di timeline multitrack, lalu ekspor klip bertakarir dalam rasio 9:16, 1:1, atau 16:9 di Windows.</p>
 
-**Ubah video panjang menjadi klip pendek di Windows.** Temukan bagian yang layak dipakai, potong di timeline multitrack, lalu ekspor dengan takarir beranimasi dalam rasio 9:16, 1:1, atau 16:9.
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20%C2%B7%2064--bit-0078D4?style=flat-square" alt="Windows 10/11 64-bit">
+  <img src="https://img.shields.io/badge/Source-Python%203.11%20%C2%B7%2064--bit-3776AB?style=flat-square" alt="Python 3.11 64-bit">
+  <img src="https://img.shields.io/badge/WebView2-required-5E5E5E?style=flat-square" alt="WebView2 Runtime diperlukan">
+  <img src="https://img.shields.io/badge/Transcription-local-2EA043?style=flat-square" alt="Transkripsi lokal">
+</p>
 
-[Unduh untuk Windows](https://github.com/zhapers/Cliepp/releases/latest) · [Jalankan dari kode sumber](#jalankan-dari-kode-sumber) · **Bahasa Indonesia** · [English](README.md)
+<p align="center">
+  <a href="https://github.com/zhapers/Cliepp/releases/latest"><strong>Unduh</strong></a>
+  &nbsp;·&nbsp; <a href="#fitur">Fitur</a>
+  &nbsp;·&nbsp; <a href="#alur-kerja">Alur kerja</a>
+  &nbsp;·&nbsp; <a href="#mulai-cepat">Mulai cepat</a>
+  &nbsp;·&nbsp; <a href="#jalankan-dari-kode-sumber">Jalankan dari kode sumber</a>
+  &nbsp;·&nbsp; <strong>Bahasa Indonesia</strong>
+  &nbsp;·&nbsp; <a href="README.md">English</a>
+</p>
 
-## Mulai cepat
+---
 
-1. Unduh `Cliepp-Portable-win64.zip` dari [Rilis Cliepp](https://github.com/zhapers/Cliepp/releases/latest). Pilih ZIP **Portable** untuk pemasangan baru, bukan ZIP Update.
-2. Ekstrak seluruh arsip lalu buka `Cliepp.exe`. Paket ini sudah menyertakan FFmpeg dan FFprobe. Windows 10/11 (64-bit) memerlukan Microsoft Edge WebView2 Runtime.
-3. Impor file video atau tautan YouTube yang boleh Anda gunakan. Tambahkan klip secara manual atau atur penyedia AI di **Pengaturan** untuk mendapatkan saran bagian menarik.
+Cliepp adalah aplikasi desktop Windows untuk mengubah rekaman panjang menjadi klip pendek yang siap dibagikan. Transkripsi berjalan lokal, AI menyarankan bagian menarik lewat endpoint yang Anda atur, lalu potongannya dirapikan di timeline sebelum diekspor.
 
-## Dari rekaman menjadi klip siap pakai
+<a id="fitur"></a>
+## ✨ Fitur
 
-1. **Temukan bagiannya.** Transkripsi dengan faster-whisper di komputer Anda. Minta AI mencari topik tertentu, atau tentukan sendiri waktu mulai dan selesai.
-2. **Rapikan potongannya.** Potong klip, atur audio, dan tambahkan overlay teks atau media di Studio Klip. Edit takarir kata per kata dan gunakan pelacakan wajah per panel agar pembicara tetap masuk bingkai.
-3. **Ekspor.** Sesuaikan bingkai untuk video vertikal, persegi, atau lanskap. Bakar takarir bergaya, ekspor video polos, atau simpan takarir sebagai SRT atau ASS.
+| Bagian | Fungsi |
+|---|---|
+| **Timeline** | Potong klip, atur trek audio/SFX dengan waveform dan keyframe volume, tambahkan overlay teks, gambar, atau video, hapus latar, dan pasang transisi. |
+| **Bingkai** | Sesuaikan bingkai ke 9:16, 1:1, atau 16:9 dengan mode blur, center, atau face. Pelacakan wajah per panel dan pratinjau ganda bergaya OBS (EDIT + OUTPUT). |
+| **Takarir** | Edit kata per kata, pakai gaya dan animasi (Pop, Bounce, Highlight, Fade, Rise, Zoom, Typewriter), lalu ekspor SRT atau ASS. |
+| **Pembicara** | Kelompokkan ucapan per pembicara. Labelnya perkiraan, maksimal 6 label. |
+| **Transkripsi** | Transkripsi lokal dengan faster-whisper. |
+| **Bagian menarik (AI)** | Kirim transkrip, waktu, dan arahan Anda ke endpoint yang diatur, lokal atau hosted, untuk saran bagian menarik. |
+| **Impor dan ekspor** | Mulai dari file lokal atau tautan YouTube, lalu render video atau ekspor file takarir. |
+
+<a id="alur-kerja"></a>
+## 🛠️ Alur kerja
+
+1. **Temukan momennya.** Transkripsi lokal dengan faster-whisper. Minta AI mencari topik atau arahan, atau tentukan sendiri waktu mulai dan selesai.
+2. **Rapikan potongannya.** Potong, atur audio, tambahkan overlay, perbaiki takarir kata per kata, dan jaga pembicara tetap di bingkai dengan pelacakan per panel.
+3. **Ekspor.** Pilih vertikal, persegi, atau lanskap. Bakar takarir bergaya, render video polos, atau simpan SRT/ASS.
+
+## 🔒 Privasi
 
 > [!NOTE]
-> Transkripsi dan render berjalan di komputer Anda. Fitur AI mengirim teks atau transkrip yang relevan ke endpoint model yang Anda atur. Pemilihan bagian juga mengirim waktu dan arahan edit Anda. Gunakan endpoint lokal yang kompatibel jika teks tidak boleh keluar dari komputer. Impor YouTube, unduhan model, dan pemeriksaan pembaruan memerlukan koneksi internet.
+> Transkripsi dan render berjalan di komputer Anda. Pemilihan bagian oleh AI mengirim transkrip, waktu, dan arahan Anda ke endpoint yang diatur. Terjemahan dan pemeriksaan salah ketik juga mengirim teks. Gunakan endpoint lokal yang kompatibel jika teks tidak boleh keluar dari komputer. Impor YouTube, unduhan model, dan pemeriksaan pembaruan memerlukan koneksi internet.
 
-## Referensi
+<a id="mulai-cepat"></a>
+## 🚀 Mulai cepat
 
-### Jalankan dari kode sumber
+1. Unduh `Cliepp-Portable-win64.zip` dari [Rilis](https://github.com/zhapers/Cliepp/releases/latest).
+2. Ekstrak seluruh arsip lalu buka `Cliepp.exe`. FFmpeg, FFprobe, dan model wajah sudah menyatu di paket. Windows 10/11 (64-bit) juga memerlukan Microsoft Edge WebView2 Runtime.
+3. Impor file video atau tautan YouTube yang boleh Anda gunakan. Tambahkan klip secara manual, atau atur penyedia AI di **Pengaturan** untuk saran bagian menarik.
 
-Gunakan Windows 10/11 (64-bit), WebView2 Runtime, Python 3.11 (64-bit), serta `ffmpeg` dan `ffprobe` di `PATH`. Build FFmpeg Anda harus mendukung `libass` untuk takarir yang dibakar ke video.
+## 📚 Referensi
+
+<a id="jalankan-dari-kode-sumber"></a>
+### 🧑‍💻 Jalankan dari kode sumber
+
+Kebutuhan: Windows 10/11 (64-bit), WebView2 Runtime, Python 3.11 (64-bit), serta `ffmpeg`/`ffprobe` di `PATH` dengan dukungan `libass` untuk takarir yang dibakar ke video.
 
 Dari root repositori di PowerShell:
 
@@ -36,13 +76,13 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m clipx app
 ```
 
-### Konfigurasi AI
+### 🔑 Konfigurasi AI
 
-Pilih penyedia dan model di **Pengaturan**, atau gunakan [`.env.example`](.env.example) sebagai templat `.env` di root repositori saat menjalankan dari kode sumber. Gunakan penyedia hosted atau endpoint lokal yang kompatibel. Jangan simpan API key di Git atau arsip project yang dibagikan.
+Pilih penyedia dan model di **Pengaturan**. Saat menjalankan dari kode sumber, gunakan [`.env.example`](.env.example) sebagai templat `.env` di root repositori. Penyedia hosted dan endpoint lokal yang kompatibel sama-sama bisa dipakai. Jangan simpan API key di Git atau arsip yang dibagikan.
 
-### Baris perintah
+### ⌨️ Baris perintah
 
-Dengan virtual environment aktif, gunakan `--segment` untuk memotong rentang waktu yang sudah diketahui tanpa memanggil LLM, atau `--direction` untuk mengarahkan pemilihan bagian oleh AI:
+Pakai `--segment` untuk memotong rentang waktu yang sudah diketahui tanpa memanggil LLM, `--direction` untuk mengarahkan pemilihan bagian, dan `-n` untuk menentukan jumlah klip yang diminta:
 
 ```powershell
 python -m clipx run talk.mp4 --segment 1:20-2:05
@@ -50,13 +90,15 @@ python -m clipx run talk.mp4 -n 4 --direction "Cari pembahasan harga"
 python -m clipx run --help
 ```
 
-### Penyimpanan data
+### 💾 Penyimpanan data
 
-Mode standar menyimpan data aplikasi di `%LOCALAPPDATA%\clipx`. Mode portable memakai `data\` di sebelah `Cliepp.exe` jika ada `portable.txt`. Atur `CLIPX_HOME` untuk memilih direktori data aplikasi lain. Simpan folder `data\` saat memindahkan instalasi portable.
+- **Mode portable:** `data\` di sebelah exe jika ada `portable.txt`. Simpan folder itu saat memindahkan instalasi.
+- **Mode standar:** `%LOCALAPPDATA%\clipx`
+- **Override:** atur `CLIPX_HOME`
 
-### Build dan pemeriksaan
+Pembaruan otomatis diambil dari rilis GitHub.
 
-Setelah memasang dependensi sumber, jalankan pemeriksaan project atau buat paket Windows dari PowerShell:
+### 📦 Build dan pemeriksaan
 
 ```powershell
 .\.venv\Scripts\python.exe -B check.py
@@ -64,8 +106,8 @@ Setelah memasang dependensi sumber, jalankan pemeriksaan project atau buat paket
 .\build-portable.ps1
 ```
 
-`build.ps1` menghasilkan `dist\Cliepp\Cliepp.exe`. `build-portable.ps1` mengemas build menjadi `Cliepp-Portable-win64.zip`.
+`build.ps1` menghasilkan `dist\Cliepp\Cliepp.exe`. `build-portable.ps1` mengemasnya menjadi `Cliepp-Portable-win64.zip`.
 
-## Atribusi
+---
 
-Lihat [THIRD-PARTY.md](THIRD-PARTY.md) untuk kredit proyek hulu dan pemberitahuan lisensi pihak ketiga.
+**Atribusi:** kredit proyek hulu dan pemberitahuan pihak ketiga ada di [THIRD-PARTY.md](THIRD-PARTY.md).
